@@ -100,6 +100,16 @@ export default function CostItemsPage() {
         title="Cost catalogue"
         subtitle="What each consumable, labour role, vehicle trip and piece of equipment costs you"
         table="cost_items"
+        importing={{
+          noun: 'cost items', rpcName: 'import_cost_items',
+          columns: ['code', 'name', 'category', 'unit_of_measure', 'unit_cost', 'rate_basis',
+            'cost_per_trip', 'cost_per_km', 'cost_per_day', 'truck_type', 'preferred_supplier',
+            'track_stock', 'reorder_level', 'active'],
+          required: ['code', 'name'],
+          label: (r) => r.name ?? '',
+          detail: (r) => [r.code, r.category].filter(Boolean).join(' · '),
+          hint: 'category is consumable, equipment, labour, vehicle, subcontract or overhead. rate_basis is day or hour, and applies to labour. track_stock and active take yes or no.',
+        }}
         schema={costItemSchema}
         fields={fields}
         columns={columns}

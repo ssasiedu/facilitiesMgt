@@ -820,4 +820,93 @@ begin
   raise notice 'PASS a payment request checks the amount, the invoice and the role, and works on account too';
 end $$;
 
+-- ---------- 17. Importing master data from a spreadsheet ----------
+do $$
+declare v_res jsonb; v_t uuid; n int;
+begin
+  perform pg_temp.login('t.fleet1@test.local');
+
+  /* Cells as a spreadsheet actually gives them: padded, capitalised, with thousands separators
+     and a space where the column expects an underscore. */
+  v_res := public.import_trucks('[
+    {"registration_no":"  gt 9911-26 ","truck_type":"Cesspit Emptier","make":"Isuzu","year":"2019",
+     "capacity_litres":"12,000","fuel_type":"Diesel","odometer_km":"184,220.5"},
+    {"registration_no":"GT 9911-26","truck_type":"pickup"},
+    {"truck_type":"pickup"},
+    {"registration_no":"GT 9912-26","truck_type":"helicopter"}
+  ]'::jsonb);
+
+  assert (v_res->0->>'ok')::boolean, format('a tidy row failed: %s', v_res->0->>'error');
+  assert not (v_res->1->>'ok')::boolean and v_res->1->>'error' like '%already exists%',
+    format('a duplicate registration was not reported plainly: %s', v_res->1->>'error');
+  assert not (v_res->2->>'ok')::boolean and v_res->2->>'error' like '%required%',
+    format('a missing registration was not reported plainly: %s', v_res->2->>'error');
+  assert not (v_res->3->>'ok')::boolean and v_res->3->>'error' like '%not one of the values%',
+    format('a bad truck type was not reported plainly: %s', v_res->3->>'error');
+
+  -- one bad row must not take the good ones with it
+  assert (select count(*) from public.trucks where registration_no = 'GT 9911-26') = 1,
+    'the valid row did not land, or landed twice';
+
+  select id into v_t from public.trucks where registration_no = 'GT 9911-26';
+  assert (select truck_type from public.trucks where id = v_t) = 'cesspit_emptier',
+    'a capitalised truck type with a space was not matched to the column''s values';
+  assert (select capacity_litres from public.trucks where id = v_t) = 12000,
+    'a thousands separator was not read as a number';
+  assert (select odometer_km from public.trucks where id = v_t) = 184220.5, 'a decimal was lost';
+
+  -- employees: the rule a spreadsheet cannot see is that a driver needs a licence
+  v_res := public.import_employees('[
+    {"full_name":"Kwame Mensah","role_type":"Driver","phone":"024 412 3456","daily_rate":"1,200.50",
+     "licence_no":"DL-99281","licence_expiry":"2028-04-30","ghana_card_no":"gha-123456789-0"},
+    {"full_name":"Yaw Owusu","role_type":"driver"},
+    {"role_type":"cleaner"}
+  ]'::jsonb);
+  assert (v_res->0->>'ok')::boolean, format('a complete driver failed: %s', v_res->0->>'error');
+  assert not (v_res->1->>'ok')::boolean and v_res->1->>'error' like '%licence%',
+    format('a driver with no licence was not explained: %s', v_res->1->>'error');
+  assert not (v_res->2->>'ok')::boolean and v_res->2->>'error' like '%Full Name%',
+    format('a missing name was not named: %s', v_res->2->>'error');
+
+  assert (select phone from public.employees where full_name = 'Kwame Mensah') = public.normalize_phone('0244123456'),
+    'a spaced phone number was not tidied the way the rest of the system tidies them';
+  assert (select daily_rate from public.employees where full_name = 'Kwame Mensah') = 1200.50, 'a rate lost its decimals';
+  assert (select ghana_card_no from public.employees where full_name = 'Kwame Mensah') = 'GHA-123456789-0',
+    'a Ghana card number was not put into the case the column requires';
+
+  perform pg_temp.logout();
+  perform pg_temp.login('t.manager1@test.local');
+
+  -- the remaining three load too, and blanks become defaults rather than empty strings
+  v_res := public.import_services('[{"code":"imp-1","name":"Imported service","unit_of_measure":"per visit","default_price":"450","taxable":"no"}]'::jsonb);
+  assert (v_res->0->>'ok')::boolean, format('services import failed: %s', v_res->0->>'error');
+  assert (select unit_of_measure from public.services where code = 'IMP-1') = 'per_visit', 'a spaced unit was not matched';
+  assert (select taxable from public.services where code = 'IMP-1') = false, '"no" was not read as false';
+
+  v_res := public.import_cost_items('[{"code":"ci-1","name":"Imported item","category":"Consumable","unit_cost":"12.75"}]'::jsonb);
+  assert (v_res->0->>'ok')::boolean, format('cost item import failed: %s', v_res->0->>'error');
+  assert (select rate_basis from public.cost_items where code = 'CI-1') = 'day', 'a blank cell did not fall back to the default';
+
+  perform pg_temp.logout();
+  perform pg_temp.login('t.acc1@test.local');
+
+  v_res := public.import_suppliers('[{"name":"Accra Chemicals","phone":"0302991122","email":"SALES@AC.COM","payment_terms_days":"45"}]'::jsonb);
+  assert (v_res->0->>'ok')::boolean, format('supplier import failed: %s', v_res->0->>'error');
+  assert (select email from public.suppliers where name = 'Accra Chemicals') = 'sales@ac.com', 'an email was not lower-cased';
+  assert (select payment_terms_days from public.suppliers where name = 'Accra Chemicals') = 45, 'terms were not read';
+
+  -- an empty file writes nothing rather than erroring
+  assert public.import_trucks('[]'::jsonb) = '[]'::jsonb, 'an empty import did not come back empty';
+
+  perform pg_temp.logout();
+
+  -- a driver has no business loading master data; RLS, not the function, must stop them
+  perform pg_temp.login('t.driver1@test.local');
+  v_res := public.import_suppliers('[{"name":"Should Not Land"}]'::jsonb);
+  assert not (v_res->0->>'ok')::boolean, 'a driver was allowed to import suppliers';
+  perform pg_temp.logout();
+
+  raise notice 'PASS master data imports tidy spreadsheet cells, report each row on its own and respect permissions';
+end $$;
+
 rollback;

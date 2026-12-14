@@ -60,6 +60,15 @@ export default function EmployeesPage() {
       title="Drivers and crew"
       subtitle="Everyone who works a job: drivers, cleaners, supervisors and gardeners"
       table="employees"
+      importing={{
+        noun: 'drivers and crew', rpcName: 'import_employees',
+        columns: ['employee_code', 'full_name', 'role_type', 'phone', 'ghana_card_no', 'daily_rate',
+          'status', 'licence_no', 'licence_class', 'licence_expiry', 'hired_on', 'notes'],
+        required: ['full_name'],
+        label: (r) => r.full_name ?? '',
+        detail: (r) => [r.role_type, r.phone].filter(Boolean).join(' · '),
+        hint: 'role_type is driver, cleaner, supervisor, gardener, technician, loader, officer or other. A driver must have both licence_no and licence_expiry. Dates are YYYY-MM-DD. Phone numbers are tidied into the 233 format for you.',
+      }}
       select="*, profile:profiles!employees_profile_id_fkey(full_name, email)"
       schema={employeeSchema}
       fields={fields}

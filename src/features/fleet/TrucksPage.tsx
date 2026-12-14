@@ -66,6 +66,15 @@ export default function TrucksPage() {
         title="Trucks"
         subtitle="On-Road means available for jobs. Off-Road needs a reason and an expected return date."
         table="trucks"
+        importing={{
+          noun: 'trucks', rpcName: 'import_trucks',
+          columns: ['registration_no', 'fleet_code', 'truck_type', 'make', 'model', 'year', 'capacity_litres',
+            'capacity_cabins', 'chassis_no', 'fuel_type', 'odometer_km', 'assigned_driver'],
+          required: ['registration_no', 'truck_type'],
+          label: (r) => r.registration_no ?? '',
+          detail: (r) => [r.make, r.model].filter(Boolean).join(' '),
+          hint: 'truck_type must be one of cesspit emptier, water tanker, cabin carrier, pickup or other. fuel_type is diesel, petrol, electric or other. assigned_driver is a name from Drivers and crew; an unknown name simply leaves the truck unassigned.',
+        }}
         select="*, driver:employees(full_name)"
         schema={truckSchema}
         fields={fields}

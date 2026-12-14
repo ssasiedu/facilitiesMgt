@@ -41,6 +41,14 @@ export default function SuppliersPage() {
         title="Suppliers"
         subtitle="Who you buy consumables, fuel, parts and subcontract work from"
         table="suppliers"
+        importing={{
+          noun: 'suppliers', rpcName: 'import_suppliers',
+          columns: ['supplier_code', 'name', 'phone', 'email', 'tin', 'address', 'payment_terms_days', 'notes'],
+          required: ['name'],
+          label: (r) => r.name ?? '',
+          detail: (r) => [r.supplier_code, r.phone].filter(Boolean).join(' · '),
+          hint: 'payment_terms_days is a number of days and defaults to 30. Phone numbers are tidied into the 233 format for you.',
+        }}
         schema={supplierSchema}
         fields={fields}
         columns={columns}

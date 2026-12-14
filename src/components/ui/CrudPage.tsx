@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useForm, type FieldValues, type DefaultValues, type Path } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { ZodTypeAny } from 'zod';
-import { Archive, Pencil, Plus } from 'lucide-react';
+import { Archive, Pencil, Plus, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import { friendlyError, nullify } from '@/lib/rpc';
@@ -15,6 +15,7 @@ import { Input } from './Input';
 import { Select, type Option } from './Select';
 import { Checkbox } from './Checkbox';
 import { Textarea } from './Textarea';
+import { ImportModal, type ImportSpec } from './ImportModal';
 
 export interface CrudField {
   name: string;
@@ -30,15 +31,18 @@ export interface CrudField {
 
 /** Generic list + create/edit form for master data tables (services, suppliers, zones, task types, ...). */
 export function CrudPage<T extends { id?: string; archived_at?: string | null }>({
-  title, subtitle, table, select, schema, fields, columns, defaultValues, searchColumns, canEdit, archivable, toForm, beforeSave, defaultSort, filters, extraActions, exportName, idColumn = 'id',
+  title, subtitle, table, select, schema, fields, columns, defaultValues, searchColumns, canEdit, archivable, toForm, beforeSave, defaultSort, filters, extraActions, exportName, idColumn = 'id', importing,
 }: {
   title: string; subtitle?: string; table: string; select?: string; schema: ZodTypeAny; fields: CrudField[]; columns: Column<T>[];
   defaultValues: Record<string, unknown>; searchColumns: string[]; canEdit: boolean; archivable?: boolean;
   toForm?: (row: T) => Record<string, unknown>; beforeSave?: (values: Record<string, unknown>) => Record<string, unknown>;
   defaultSort?: { column: string; ascending: boolean }; filters?: Record<string, string | number | boolean | null | undefined>;
   extraActions?: (row: T) => ReactNode; exportName?: string; idColumn?: string;
+  /** Master data that can be loaded from a spreadsheet gets an Import button beside Add. */
+  importing?: ImportSpec;
 }) {
   const [editing, setEditing] = useState<T | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [open, setOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const t = useServerTable<T>({ table, select, searchColumns, defaultSort, filters: { ...(filters ?? {}), ...(archivable && !showArchived ? { 'is:archived_at': 'null' } : {}) } });
@@ -77,7 +81,14 @@ export function CrudPage<T extends { id?: string; archived_at?: string | null }>
 
   return (
     <div>
-      <PageHeader title={title} subtitle={subtitle} actions={canEdit ? <Button icon={<Plus className="h-4 w-4" />} onClick={() => openForm(null)}>Add</Button> : null} />
+      <PageHeader title={title} subtitle={subtitle} actions={canEdit ? <>
+        {importing ? <Button variant="secondary" icon={<Upload className="h-4 w-4" />} onClick={() => setImportOpen(true)}>Import</Button> : null}
+        <Button icon={<Plus className="h-4 w-4" />} onClick={() => openForm(null)}>Add</Button>
+      </> : null} />
+      {importing ? (
+        <ImportModal open={importOpen} onClose={() => setImportOpen(false)} spec={importing}
+          onDone={() => void t.refetch()} />
+      ) : null}
       <DataTable table={t} columns={[...columns, actionCol]} exportName={exportName ?? table}
         toolbar={archivable ? <label className="flex items-center gap-2 text-sm text-stone-600"><input type="checkbox" className="h-4 w-4" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />Show archived</label> : null}
         empty={{ title: `No ${title.toLowerCase()} yet`, action: canEdit ? <Button onClick={() => openForm(null)}>Add the first one</Button> : undefined }} />

@@ -4701,6 +4701,11 @@ export type Database = {
       has_role: { Args: { p_role: string; }; Returns: Json };
       hold_job_order: { Args: { p_job_id: string; p_reason: string; }; Returns: Json };
       import_customers: { Args: { p_rows: Json; }; Returns: Json };
+      import_cost_items: { Args: { p_rows: Json; }; Returns: Json };
+      import_employees: { Args: { p_rows: Json; }; Returns: Json };
+      import_services: { Args: { p_rows: Json; }; Returns: Json };
+      import_suppliers: { Args: { p_rows: Json; }; Returns: Json };
+      import_trucks: { Args: { p_rows: Json; }; Returns: Json };
       is_assigned_to_job: { Args: { p_job_id: string; }; Returns: Json };
       is_direct_client: { Args: {  }; Returns: Json };
       issue_credit_note: { Args: { p_invoice_id: string; p_amount: number; p_reason: string; }; Returns: Json };

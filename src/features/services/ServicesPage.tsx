@@ -50,6 +50,15 @@ export default function ServicesPage() {
       title="Services"
       subtitle="What you sell, the unit you price it in, and the truck it needs"
       table="services"
+      importing={{
+        noun: 'services', rpcName: 'import_services',
+        columns: ['code', 'name', 'description', 'unit_of_measure', 'default_price', 'taxable',
+          'requires_truck', 'required_truck_type', 'active'],
+        required: ['code', 'name'],
+        label: (r) => r.name ?? '',
+        detail: (r) => r.code ?? '',
+        hint: 'unit_of_measure is per trip, per day, per cabin per day, per m2, per visit, per month, per event or per 1000 litres. taxable, requires_truck and active take yes or no. A service that requires a truck must also give required_truck_type.',
+      }}
       schema={serviceSchema}
       fields={fields}
       columns={columns}
