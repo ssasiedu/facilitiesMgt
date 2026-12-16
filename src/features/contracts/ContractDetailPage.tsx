@@ -20,12 +20,13 @@ import { AttachmentsPanel } from '@/components/ui/AttachmentsPanel';
 import { Spinner } from '@/components/ui/Spinner';
 import { ErrorState } from '@/components/ui/ErrorState';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { SupplyPlanCard } from './SupplyPlanCard';
 import {
   approveContract, billNow, loadContract, loadMonthlyProfitability, loadProfitabilitySummary,
   rejectContract, setContractStatus, submitContract,
 } from './api';
 
-type Tab = 'overview' | 'billing' | 'profitability' | 'jobs' | 'comments' | 'files';
+type Tab = 'overview' | 'billing' | 'supplies' | 'profitability' | 'jobs' | 'comments' | 'files';
 
 /** Contract detail with the monthly profitability view (spec 4.7 and 4.8). */
 export default function ContractDetailPage() {
@@ -69,6 +70,7 @@ export default function ContractDetailPage() {
   const tabs: { value: Tab; label: string; count?: number }[] = [
     { value: 'overview', label: 'Overview' },
     { value: 'billing', label: recurring ? 'Billing periods' : 'Billing', count: k.contract_billing_periods.length },
+    { value: 'supplies', label: 'Supply plan' },
     { value: 'profitability', label: 'Profitability', count: months.length },
     { value: 'jobs', label: 'Job orders' },
     { value: 'comments', label: 'Comments' },
@@ -352,6 +354,10 @@ export default function ContractDetailPage() {
           <Card title="Job orders under this contract">
             <ContractJobs contractId={k.id} />
           </Card>
+        ) : null}
+
+        {tab === 'supplies' ? (
+          <SupplyPlanCard contractId={k.id} canEditPlan={canEditContract} status={k.status} />
         ) : null}
 
         {tab === 'comments' ? <Card title="Comments"><CommentsPanel entityType="contract" entityId={k.id} /></Card> : null}

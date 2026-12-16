@@ -16,7 +16,8 @@ insert into public.roles (code, name, description, sort_order) values
   ('accountant', 'Accountant', 'Invoices, payments, receipts, expenses, journals and financial reports', 6),
   ('fleet_manager', 'Fleet Manager', 'Trucks, drivers, truck status, maintenance and fuel', 7),
   ('driver', 'Driver', 'Own assigned jobs from a mobile view', 8),
-  ('executive', 'Executive (view only)', 'Dashboard and all reports, read only', 9)
+  ('executive', 'Executive (view only)', 'Dashboard and all reports, read only', 9),
+  ('store_keeper', 'Store Keeper', 'Holds the store: issues approved requisitions, receives deliveries, raises purchase quotations and reports damage', 10)
 on conflict (code) do update set name = excluded.name, description = excluded.description, sort_order = excluded.sort_order;
 
 -- ---------------------------------------------------------------------------
@@ -34,7 +35,9 @@ insert into public.document_sequences (doc_type, year, prefix, padding, per_year
   ('customer', 0, 'CUS', 5, false), ('job_order', 0, 'JO', 5, true), ('invoice', 0, 'INV', 5, true), ('receipt', 0, 'RCP', 5, true),
   ('estimate', 0, 'EST', 5, true), ('contract', 0, 'CTR', 5, true), ('quotation', 0, 'QUO', 5, true), ('credit_note', 0, 'CN', 5, true),
   ('payment', 0, 'PAY', 5, true), ('journal', 0, 'JNL', 6, true), ('bill', 0, 'BILL', 5, true), ('expense', 0, 'EXP', 5, true),
-  ('employee', 0, 'EMP', 4, false), ('supplier', 0, 'SUP', 4, false), ('refund', 0, 'RFD', 5, true), ('transfer', 0, 'TRF', 5, true)
+  ('employee', 0, 'EMP', 4, false), ('supplier', 0, 'SUP', 4, false), ('refund', 0, 'RFD', 5, true), ('transfer', 0, 'TRF', 5, true),
+  ('requisition', 0, 'REQ', 5, true), ('waybill', 0, 'WB', 5, true), ('purchase_quotation', 0, 'PQ', 5, true),
+  ('purchase_order', 0, 'PO', 5, true), ('goods_receipt', 0, 'GRN', 5, true), ('damage_report', 0, 'DMG', 5, true)
 on conflict (doc_type, year) do nothing;
 
 -- ---------------------------------------------------------------------------
@@ -51,6 +54,7 @@ insert into public.accounts (code, name, account_type, subtype, is_system) value
   ('1510', 'Equipment', 'asset', 'fixed', true),
   ('1590', 'Accumulated depreciation', 'asset', 'contra', true),
   ('2000', 'Accounts payable', 'liability', 'payable', true),
+  ('2050', 'Goods received not invoiced', 'liability', 'accrual', true),
   ('2100', 'Deferred revenue', 'liability', 'deferred_revenue', true),
   ('2200', 'VAT payable', 'liability', 'tax', true),
   ('2210', 'NHIL payable', 'liability', 'tax', true),
@@ -123,7 +127,9 @@ insert into public.posting_rules (event_code, description, debit_account_id, cre
   ('expense_approved', 'Expense approved', null, public.account_by_code('2000'), 'Dr the expense account / Cr Accounts payable'),
   ('expense_paid', 'Expense paid', public.account_by_code('2000'), public.account_by_code('1010'), 'Dr Accounts payable / Cr the cash/bank account paid from'),
   ('stock_receipt', 'Stock received on a bill', public.account_by_code('1200'), public.account_by_code('2000'), 'Dr Consumables inventory / Cr Accounts payable'),
+  ('goods_received', 'Delivery received into store', public.account_by_code('1200'), public.account_by_code('2050'), 'Dr Consumables inventory / Cr Goods received not invoiced'),
   ('stock_issue', 'Stock issued to a contract or job', public.account_by_code('5010'), public.account_by_code('1200'), 'Dr Consumables / Cr Consumables inventory'),
+  ('stock_damage', 'Damaged or lost stock written off', public.account_by_code('5010'), public.account_by_code('1200'), 'Dr Consumables / Cr Consumables inventory'),
   ('maintenance', 'Vehicle maintenance record', public.account_by_code('5040'), public.account_by_code('2000'), 'Dr Vehicle maintenance / Cr Accounts payable (or the account it was paid from)'),
   ('fuel_purchase', 'Fuel log', public.account_by_code('5030'), public.account_by_code('1000'), 'Dr Fuel / Cr Cash on hand (or the account it was paid from)'),
   ('bank_charges', 'Transfer fees', public.account_by_code('6060'), public.account_by_code('1010'), 'Dr Bank and MoMo charges / Cr the source account'),

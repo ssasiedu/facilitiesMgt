@@ -1,6 +1,7 @@
 import { BarChart3, BookOpen, Boxes, Briefcase, Building2, CalendarDays, CalendarRange, ClipboardCheck, ClipboardList, Cog, Contact, Database, FileSpreadsheet,
   FileText, Fuel, Gauge, Landmark, LayoutDashboard, ListChecks, Map, MessageSquare, Package, Receipt, ScrollText, Settings2, ShieldCheck, Sparkles, Tag, Target,
-  Truck, Users, UserSquare2, Wallet, Wrench, ListTodo, Percent, Smile, Flag, Calculator, type LucideIcon } from 'lucide-react';
+  Truck, Users, UserSquare2, Wallet, Wrench, ListTodo, Percent, Smile, Flag, Calculator, AlertTriangle,
+  ShoppingCart, Warehouse, type LucideIcon } from 'lucide-react';
 import { canView, hasAny, type Role } from '@/lib/permissions';
 
 export interface NavItem { to: string; label: string; icon: LucideIcon; show: (r: Role[]) => boolean }
@@ -18,6 +19,13 @@ export const NAV: NavGroup[] = [
     { to: '/supplies', label: 'Supplies log', icon: Package, show: (r) => canView(r, 'supplies') },
     { to: '/supplies/stock', label: 'Stock', icon: Boxes, show: (r) => canView(r, 'supplies') },
     { to: '/driver/jobs', label: 'My jobs', icon: Truck, show: (r) => r.includes('driver') },
+  ] },
+  { label: 'Store', items: [
+    // Requesting items is the one thing nearly every officer does, so it sits at the top.
+    { to: '/requisitions', label: 'Item requests', icon: ClipboardList, show: (r) => canView(r, 'requisitions') },
+    { to: '/store', label: 'Issue items', icon: Warehouse, show: (r) => canView(r, 'store') },
+    { to: '/store/damage', label: 'Damaged items', icon: AlertTriangle, show: (r) => canView(r, 'store') },
+    { to: '/purchasing', label: 'Purchasing', icon: ShoppingCart, show: (r) => canView(r, 'purchasing') },
   ] },
   { label: 'Sales', items: [
     { to: '/customers', label: 'Customers', icon: Contact, show: (r) => canView(r, 'customers') },

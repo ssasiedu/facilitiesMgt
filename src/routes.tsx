@@ -30,6 +30,18 @@ const EstimatesPage = L(() => import('./features/estimates/EstimatesPage'));
 const EstimateBuilderPage = L(() => import('./features/estimates/EstimateBuilderPage'));
 const QuotationsPage = L(() => import('./features/estimates/QuotationsPage'));
 const ApprovalsPage = L(() => import('./features/approvals/ApprovalsPage'));
+const RequisitionsPage = L(() => import('./features/requisitions/RequisitionsPage'));
+const RequisitionFormPage = L(() => import('./features/requisitions/RequisitionFormPage'));
+const RequisitionDetailPage = L(() => import('./features/requisitions/RequisitionDetailPage'));
+const StorePage = L(() => import('./features/store/StorePage'));
+const StoreIssuePage = L(() => import('./features/store/StoreIssuePage'));
+const WaybillPage = L(() => import('./features/store/WaybillPage'));
+const DamagePage = L(() => import('./features/store/DamagePage'));
+const DamageFormPage = L(() => import('./features/store/DamageFormPage'));
+const PurchasingPage = L(() => import('./features/purchasing/PurchasingPage'));
+const PurchaseQuotationPage = L(() => import('./features/purchasing/PurchaseQuotationPage'));
+const PurchaseOrderPage = L(() => import('./features/purchasing/PurchaseOrderPage'));
+const GoodsReceiptPage = L(() => import('./features/purchasing/GoodsReceiptPage'));
 const QuotationDetailPage = L(() => import('./features/estimates/QuotationDetailPage'));
 const JobOrdersPage = L(() => import('./features/job-orders/JobOrdersPage'));
 const JobOrderFormPage = L(() => import('./features/job-orders/JobOrderFormPage'));
@@ -91,6 +103,10 @@ const JOBS: Role[] = ['manager', 'ops_officer', 'sales_exec', 'accountant', 'fle
 const FLEET: Role[] = ['fleet_manager', 'manager', 'ops_officer', 'accountant', 'executive'];
 const CONTRACTS: Role[] = ['manager', 'ops_officer', 'sales_exec', 'accountant', 'executive'];
 const SUPPLIES: Role[] = ['manager', 'ops_officer', 'accountant', 'executive'];
+// asking the store for items is something nearly every officer does, so the gate is wide
+const REQS: Role[] = ['manager', 'ops_officer', 'sales_exec', 'zonal_officer', 'accountant', 'fleet_manager', 'executive', 'store_keeper'];
+const STORE: Role[] = ['manager', 'ops_officer', 'accountant', 'executive', 'fleet_manager', 'store_keeper'];
+const BUYING: Role[] = ['manager', 'ops_officer', 'accountant', 'executive', 'store_keeper'];
 const BILLING: Role[] = ['accountant', 'manager', 'ops_officer', 'sales_exec', 'executive'];
 const FINANCE: Role[] = ['accountant', 'manager', 'executive'];
 const EXPENSES: Role[] = ['accountant', 'manager', 'executive', 'fleet_manager'];
@@ -124,6 +140,21 @@ export const router = createBrowserRouter([
       { path: 'estimates/templates', element: gate(SALES, <EstimateTemplatesPage />) },
       { path: 'estimates/:id', element: gate(SALES, <EstimateBuilderPage />) },
       { path: 'approvals', element: <ApprovalsPage /> },
+      { path: 'requisitions', element: gate(REQS, <RequisitionsPage />) },
+      { path: 'requisitions/new', element: gate(REQS, <RequisitionFormPage />) },
+      { path: 'requisitions/:id', element: gate(REQS, <RequisitionDetailPage />) },
+      { path: 'requisitions/:id/edit', element: gate(REQS, <RequisitionFormPage />) },
+      { path: 'store', element: gate(STORE, <StorePage />) },
+      { path: 'store/issue/:id', element: gate(STORE, <StoreIssuePage />) },
+      { path: 'store/waybills/:id', element: gate(REQS, <WaybillPage />) },
+      { path: 'store/damage', element: gate(STORE, <DamagePage />) },
+      { path: 'store/damage/new', element: gate(STORE, <DamageFormPage />) },
+      { path: 'store/damage/:id', element: gate(STORE, <DamageFormPage />) },
+      { path: 'purchasing', element: gate(BUYING, <PurchasingPage />) },
+      { path: 'purchasing/quotations/new', element: gate(BUYING, <PurchaseQuotationPage />) },
+      { path: 'purchasing/quotations/:id', element: gate(BUYING, <PurchaseQuotationPage />) },
+      { path: 'purchasing/orders/:id', element: gate(BUYING, <PurchaseOrderPage />) },
+      { path: 'purchasing/receipts/:id', element: gate(BUYING, <GoodsReceiptPage />) },
       { path: 'quotations', element: gate(SALES, <QuotationsPage />) },
       { path: 'quotations/:id', element: gate(SALES, <QuotationDetailPage />) },
       { path: 'jobs', element: gate(JOBS, <JobOrdersPage />) },

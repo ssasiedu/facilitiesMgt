@@ -41,7 +41,8 @@ begin
     ('t.zonal2@test.local', 'Test Zonal Two', '0244000006', array['zonal_officer']),
     ('t.driver1@test.local', 'Test Driver One', '0244000007', array['driver']),
     ('t.fleet1@test.local', 'Test Fleet Manager', '0244000008', array['fleet_manager']),
-    ('t.sales1@test.local', 'Test Sales Exec', '0244000009', array['sales_exec'])) as x(email, name, phone, roles) loop
+    ('t.sales1@test.local', 'Test Sales Exec', '0244000009', array['sales_exec']),
+    ('t.store1@test.local', 'Test Store Keeper', '0244000010', array['store_keeper'])) as x(email, name, phone, roles) loop
     insert into auth.users (id, email) values (gen_random_uuid(), r.email) returning id into v_uid;
     select id into v_pid from public.profiles where user_id = v_uid;
     update public.profiles set full_name = r.name, phone = r.phone where id = v_pid;
@@ -1011,6 +1012,684 @@ begin
   perform pg_temp.logout();
 
   raise notice 'PASS approvals route to a named manager, text them, enforce who decides, and drive the document''s own workflow';
+end $$;
+
+-- ---------- 19. Requisition -> approval -> issue -> short -> buy -> receive -> issue the rest ----------
+/* The whole inventory chain in one run, because the parts only mean anything together: a requisition
+   that cannot be filled has to lead somewhere, and what it leads to has to come back and fill it. */
+do $$
+declare
+  v_loc uuid; v_det uuid; v_dis uuid; v_trl uuid;
+  v_sup1 uuid; v_sup2 uuid;
+begin
+  /* A store of this test's own, so the numbers below do not depend on whatever the demo data in
+     seed.sql happens to have put on the shelves of the main store. */
+  insert into public.stock_locations (name, is_default) values ('Test Store Room', false)
+  returning id into v_loc;
+  select id into v_det from public.cost_items where code = 'CON-DET';
+  select id into v_dis from public.cost_items where code = 'CON-DIS';
+  select id into v_trl from public.cost_items where code = 'CON-TRL';
+  insert into pg_temp.t values ('loc', v_loc), ('det', v_det), ('dis', v_dis), ('trl', v_trl);
+
+  -- put a known quantity on the shelf: 10 detergent, 2 disinfectant, no toilet rolls at all
+  insert into public.stock_movements (cost_item_id, location_id, movement_type, quantity, unit_cost, note)
+  values (v_det, v_loc, 'receipt', 10, 85, 'test opening stock'),
+         (v_dis, v_loc, 'receipt', 2, 120, 'test opening stock');
+
+  insert into public.suppliers (name, phone, payment_terms_days)
+  values ('Test Supplier Cheap', '233244000111', 30) returning id into v_sup1;
+  insert into public.suppliers (name, phone, payment_terms_days)
+  values ('Test Supplier Fast', '233244000222', 15) returning id into v_sup2;
+  insert into pg_temp.t values ('sup1', v_sup1), ('sup2', v_sup2);
+end $$;
+
+select pg_temp.login('t.ops1@test.local');
+do $$
+declare
+  v_req uuid; v_no text; v_short int; v_pending uuid;
+begin
+  -- one call, several items: this is what the list view on the request screen sends
+  v_req := public.save_requisition(jsonb_build_object(
+    'purpose', 'contract',
+    'contract_id', (select v from pg_temp.t where k = 'contractA'),
+    'stock_location_id', (select v from pg_temp.t where k = 'loc'),
+    'needed_by', (current_date + 3)::text,
+    'reason', 'Monthly restock for the site',
+    'lines', jsonb_build_array(
+      jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'det'), 'quantity_requested', '4'),
+      jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'dis'), 'quantity_requested', '5'),
+      jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'trl'), 'quantity_requested', '6'),
+      jsonb_build_object('cost_item_id', '', 'quantity_requested', ''))));
+  insert into pg_temp.t values ('req1', v_req);
+
+  assert (select count(*) from public.requisition_lines where requisition_id = v_req) = 3,
+    'the blank row was saved as a line';
+
+  -- what the store actually holds, before anybody is asked to approve it
+  select count(*) into v_short from public.requisition_availability(v_req) where shortfall > 0;
+  assert v_short = 2, format('expected 2 items short, got %s', v_short);
+  assert (select quantity_on_hand from public.requisition_availability(v_req)
+          where cost_item_id = (select v from pg_temp.t where k = 'det')) = 10,
+    'on-hand for detergent is wrong';
+
+  -- a requisition for a contract has to name one
+  begin
+    perform public.save_requisition(jsonb_build_object('purpose', 'contract',
+      'lines', jsonb_build_array(jsonb_build_object(
+        'cost_item_id', (select v from pg_temp.t where k = 'det'), 'quantity_requested', '1'))));
+    assert false, 'a contract requisition with no contract was accepted';
+  exception when others then
+    assert sqlerrm like '%item_requisitions_target%' or sqlerrm like '%contract%',
+      format('wrong refusal: %s', sqlerrm);
+  end;
+
+  v_no := public.submit_requisition(v_req);
+  assert v_no like 'REQ-%', format('requisition number looks wrong: %s', v_no);
+  assert (select status from public.item_requisitions where id = v_req) = 'pending_approval',
+    'submitting did not move it to pending approval';
+
+  select id into v_pending from public.approval_requests
+  where doc_type = 'item_requisition' and doc_id = v_req and status = 'pending';
+  assert v_pending is not null, 'no approval request was raised for the requisition';
+  assert (select summary from public.approval_requests where id = v_pending) like '%not fully in stock%',
+    'the approver was not told some of it is short';
+  insert into pg_temp.t values ('reqapp1', v_pending);
+
+  -- it cannot be edited while somebody is deciding on it
+  begin
+    perform public.save_requisition(jsonb_build_object('id', v_req, 'purpose', 'general',
+      'lines', jsonb_build_array(jsonb_build_object(
+        'cost_item_id', (select v from pg_temp.t where k = 'det'), 'quantity_requested', '99'))));
+    assert false, 'a requisition waiting for approval was edited';
+  exception when others then
+    assert sqlerrm like '%cannot be changed%', format('wrong refusal: %s', sqlerrm);
+  end;
+end $$;
+select pg_temp.logout();
+
+-- the store keeper cannot issue it until it has been approved
+select pg_temp.login('t.store1@test.local');
+do $$
+begin
+  begin
+    perform public.issue_requisition((select v from pg_temp.t where k = 'req1'),
+      jsonb_build_array(jsonb_build_object('line_id',
+        (select id from public.requisition_lines
+         where requisition_id = (select v from pg_temp.t where k = 'req1')
+           and cost_item_id = (select v from pg_temp.t where k = 'det')),
+        'quantity', '4')), 'Site supervisor');
+    assert false, 'stock went out before the requisition was approved';
+  exception when others then
+    assert sqlerrm like '%approved%', format('wrong refusal: %s', sqlerrm);
+  end;
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare v_req uuid := (select v from pg_temp.t where k = 'req1'); v_line uuid;
+begin
+  -- a manager can cut a quantity down instead of rejecting the whole form
+  select id into v_line from public.requisition_lines
+  where requisition_id = v_req and cost_item_id = (select v from pg_temp.t where k = 'trl');
+  begin
+    perform public.set_approved_quantity(v_line, 99);
+    assert false, 'a manager approved more than was asked for';
+  exception when others then
+    assert sqlerrm like '%more than%', format('wrong refusal: %s', sqlerrm);
+  end;
+  perform public.set_approved_quantity(v_line, 6);
+
+  perform public.decide_approval((select v from pg_temp.t where k = 'reqapp1'), true, null);
+  assert (select status from public.item_requisitions where id = v_req) = 'approved',
+    'approving the request did not approve the requisition';
+  -- untouched lines are approved at what was asked for
+  assert (select quantity_approved from public.requisition_lines
+          where requisition_id = v_req and cost_item_id = (select v from pg_temp.t where k = 'det')) = 4,
+    'an untouched line was not approved at the quantity requested';
+end $$;
+select pg_temp.logout();
+
+-- the store keeper was told, in the app and by text
+do $$
+declare v_pid uuid := (select id from public.profiles where email = 't.store1@test.local');
+begin
+  assert exists (select 1 from public.in_app_notifications
+                 where profile_id = v_pid and title like '%items to give out%'),
+    'the store keeper was not told the requisition was approved';
+  assert exists (select 1 from public.notifications
+                 where profile_id = v_pid and channel = 'sms'
+                   and event_code = 'requisition_approved'),
+    'no text was queued for the store keeper';
+end $$;
+
+select pg_temp.login('t.store1@test.local');
+do $$
+declare
+  v_req uuid := (select v from pg_temp.t where k = 'req1');
+  v_det_line uuid; v_dis_line uuid; v_res jsonb; v_on_hand numeric;
+begin
+  select id into v_det_line from public.requisition_lines
+  where requisition_id = v_req and cost_item_id = (select v from pg_temp.t where k = 'det');
+  select id into v_dis_line from public.requisition_lines
+  where requisition_id = v_req and cost_item_id = (select v from pg_temp.t where k = 'dis');
+
+  -- a waybill with nobody signing for it is refused
+  begin
+    perform public.issue_requisition(v_req,
+      jsonb_build_array(jsonb_build_object('line_id', v_det_line, 'quantity', '4')), '  ');
+    assert false, 'goods went out with nobody named as collecting them';
+  exception when others then
+    assert sqlerrm like '%who collected%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- more than was approved is refused
+  begin
+    perform public.issue_requisition(v_req,
+      jsonb_build_array(jsonb_build_object('line_id', v_det_line, 'quantity', '5')), 'Kwame Site');
+    assert false, 'more than the approved quantity went out';
+  exception when others then
+    assert sqlerrm like '%still approved%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- more than the store holds is refused by the stock guard itself
+  begin
+    perform public.issue_requisition(v_req,
+      jsonb_build_array(jsonb_build_object('line_id', v_dis_line, 'quantity', '5')), 'Kwame Site');
+    assert false, 'stock was issued that the store did not have';
+  exception when others then
+    assert sqlerrm like '%Not enough%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- what the store does have goes out now, the rest stays open
+  v_res := public.issue_requisition(v_req,
+    jsonb_build_array(
+      jsonb_build_object('line_id', v_det_line, 'quantity', '4'),
+      jsonb_build_object('line_id', v_dis_line, 'quantity', '2')),
+    'Kwame Site', 'GT-4411-22', 'Company A head office', 'First half');
+  insert into pg_temp.t values ('wb1', (v_res ->> 'goods_issue_id')::uuid);
+
+  assert v_res ->> 'waybill_no' like 'WB-%', format('waybill number looks wrong: %s', v_res ->> 'waybill_no');
+  assert v_res ->> 'status' = 'part_issued', format('expected part_issued, got %s', v_res ->> 'status');
+  assert (select status from public.item_requisitions where id = v_req) = 'part_issued',
+    'the requisition did not go to part issued';
+
+  -- the shelf went down by what went out
+  select quantity into v_on_hand from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'det')
+    and location_id = (select v from pg_temp.t where k = 'loc');
+  assert v_on_hand = 6, format('expected 6 detergent left, got %s', v_on_hand);
+
+  -- and the contract's supply log picked it up without being told twice
+  assert (select count(*) from public.contract_supplies
+          where contract_id = (select v from pg_temp.t where k = 'contractA')
+            and notes like 'Waybill%') = 2,
+    'what went out against the contract was not logged on the contract';
+
+  raise notice 'PASS a requisition is raised as one list, approved, and issued on a waybill that moves stock';
+end $$;
+
+-- what is still short gets bought
+do $$
+declare
+  v_req uuid := (select v from pg_temp.t where k = 'req1');
+  v_res jsonb; v_pq uuid; v_q1 uuid; v_q2 uuid; v_cheapest int;
+begin
+  v_res := public.purchase_quotation_from_requisition(v_req);
+  assert (v_res ->> 'created')::boolean, format('no quotation was raised: %s', v_res ->> 'message');
+  v_pq := (v_res ->> 'purchase_quotation_id')::uuid;
+  insert into pg_temp.t values ('pq1', v_pq);
+
+  -- exactly the shortfall: 3 disinfectant (5 approved, 2 issued) and 6 toilet rolls
+  assert (select count(*) from public.purchase_quotation_lines where purchase_quotation_id = v_pq) = 2,
+    'the quotation did not pick up exactly what was short';
+  assert (select quantity from public.purchase_quotation_lines
+          where purchase_quotation_id = v_pq
+            and cost_item_id = (select v from pg_temp.t where k = 'dis')) = 3,
+    'the disinfectant shortfall was worked out wrongly';
+
+  -- two suppliers come back with prices
+  v_q1 := public.record_supplier_quote(jsonb_build_object(
+    'purchase_quotation_id', v_pq,
+    'supplier_id', (select v from pg_temp.t where k = 'sup1'),
+    'delivery_days', '7',
+    'prices', (select jsonb_agg(jsonb_build_object(
+        'purchase_quotation_line_id', l.id, 'unit_price',
+        case when l.cost_item_id = (select v from pg_temp.t where k = 'dis') then '100' else '40' end))
+      from public.purchase_quotation_lines l where l.purchase_quotation_id = v_pq)));
+  v_q2 := public.record_supplier_quote(jsonb_build_object(
+    'purchase_quotation_id', v_pq,
+    'supplier_id', (select v from pg_temp.t where k = 'sup2'),
+    'delivery_days', '2',
+    'prices', (select jsonb_agg(jsonb_build_object(
+        'purchase_quotation_line_id', l.id, 'unit_price',
+        case when l.cost_item_id = (select v from pg_temp.t where k = 'dis') then '130' else '35' end))
+      from public.purchase_quotation_lines l where l.purchase_quotation_id = v_pq)));
+  insert into pg_temp.t values ('sq1', v_q1), ('sq2', v_q2);
+
+  -- 3 x 100 + 6 x 40 = 540 against 3 x 130 + 6 x 35 = 600
+  assert (select total from public.supplier_quotes where id = v_q1) = 540,
+    format('cheap supplier total is %s', (select total from public.supplier_quotes where id = v_q1));
+  assert (select total from public.supplier_quotes where id = v_q2) = 600,
+    format('fast supplier total is %s', (select total from public.supplier_quotes where id = v_q2));
+  assert (select complete from public.supplier_quotes where id = v_q1), 'a fully priced quote was not marked complete';
+
+  -- the comparison flags the best price on each item, not just the best total
+  select count(*) into v_cheapest from public.compare_supplier_quotes(v_pq) where is_cheapest;
+  assert v_cheapest = 2, format('expected one cheapest per item, got %s', v_cheapest);
+  assert (select supplier_name from public.compare_supplier_quotes(v_pq)
+          where is_cheapest and item_code = 'CON-TRL') = 'Test Supplier Fast',
+    'the cheaper toilet rolls were not spotted';
+
+  assert (select status from public.purchase_quotations where id = v_pq) = 'quoting',
+    'the quotation did not move to quoting';
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.store1@test.local');
+do $$
+declare v_res jsonb; v_po uuid; v_no text;
+begin
+  v_res := public.award_supplier_quote((select v from pg_temp.t where k = 'sq1'), 'Best overall price');
+  v_po := (v_res ->> 'purchase_order_id')::uuid;
+  insert into pg_temp.t values ('po1', v_po);
+  assert (v_res ->> 'total')::numeric = 540, format('the order total is %s', v_res ->> 'total');
+  assert (select status from public.purchase_quotations
+          where id = (select v from pg_temp.t where k = 'pq1')) = 'awarded',
+    'the quotation was not closed when it was awarded';
+
+  -- only one supplier can win
+  begin
+    perform public.award_supplier_quote((select v from pg_temp.t where k = 'sq2'), null);
+    assert false, 'two suppliers were awarded the same quotation';
+  exception when others then
+    assert sqlerrm like '%already been awarded%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- nothing can be received before a manager has approved the spend
+  begin
+    perform public.receive_goods(v_po, jsonb_build_array(jsonb_build_object('po_line_id',
+      (select id from public.purchase_order_lines where purchase_order_id = v_po limit 1),
+      'quantity', '1')));
+    assert false, 'goods were received against an unapproved order';
+  exception when others then
+    assert sqlerrm like '%approved purchase order%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  v_no := public.submit_purchase_order(v_po);
+  assert v_no like 'PO-%', format('order number looks wrong: %s', v_no);
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare v_app uuid;
+begin
+  select id into v_app from public.approval_requests
+  where doc_type = 'purchase_order' and doc_id = (select v from pg_temp.t where k = 'po1') and status = 'pending';
+  assert v_app is not null, 'the purchase order did not go for approval';
+  assert (select amount from public.approval_requests where id = v_app) = 540,
+    'the approver was not shown what it costs';
+  perform public.decide_approval(v_app, true, null);
+  assert (select status from public.purchase_orders where id = (select v from pg_temp.t where k = 'po1')) = 'approved',
+    'approving the request did not approve the order';
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.store1@test.local');
+do $$
+declare
+  v_po uuid := (select v from pg_temp.t where k = 'po1');
+  v_res jsonb; v_line uuid; v_on_hand numeric;
+begin
+  select id into v_line from public.purchase_order_lines
+  where purchase_order_id = v_po and cost_item_id = (select v from pg_temp.t where k = 'dis');
+
+  -- more than was ordered is refused
+  begin
+    perform public.receive_goods(v_po,
+      jsonb_build_array(jsonb_build_object('po_line_id', v_line, 'quantity', '10')));
+    assert false, 'more was received than was ordered';
+  exception when others then
+    assert sqlerrm like '%still outstanding%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- a short delivery leaves the order open
+  v_res := public.receive_goods(v_po,
+    jsonb_build_array(jsonb_build_object('po_line_id', v_line, 'quantity', '3')),
+    'ACS-WB-8891', 'Supplier driver');
+  insert into pg_temp.t values ('grn1', (v_res ->> 'goods_receipt_id')::uuid);
+  assert v_res ->> 'grn_no' like 'GRN-%', format('receipt number looks wrong: %s', v_res ->> 'grn_no');
+  assert v_res ->> 'status' = 'part_received', format('expected part_received, got %s', v_res ->> 'status');
+
+  -- and the store is now holding what arrived
+  select quantity into v_on_hand from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'dis')
+    and location_id = (select v from pg_temp.t where k = 'loc');
+  assert v_on_hand = 3, format('expected 3 disinfectant after the delivery, got %s', v_on_hand);
+
+  -- which means the requisition can finally be finished
+  perform public.issue_requisition(v_req_id, jsonb_build_array(jsonb_build_object('line_id',
+    (select id from public.requisition_lines
+     where requisition_id = v_req_id and cost_item_id = (select v from pg_temp.t where k = 'dis')),
+    'quantity', '3')), 'Kwame Site')
+  from (select (select v from pg_temp.t where k = 'req1') as v_req_id) s;
+
+  raise notice 'PASS a shortfall becomes a purchase quotation, suppliers are compared, one is awarded, and the delivery refills the store';
+end $$;
+select pg_temp.logout();
+
+-- ---------- 20. Damaged goods leave stock only when a manager approves ----------
+select pg_temp.login('t.store1@test.local');
+do $$
+declare
+  v_dmg uuid; v_before numeric; v_loc uuid := (select v from pg_temp.t where k = 'loc');
+begin
+  select quantity into v_before from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'det') and location_id = v_loc;
+  insert into pg_temp.t values ('det_before_damage', gen_random_uuid());
+
+  -- you cannot write off more than is there
+  begin
+    perform public.save_damage_report(jsonb_build_object(
+      'circumstances', 'Pallet fell',
+      'stock_location_id', (select v from pg_temp.t where k = 'loc'),
+      'lines', jsonb_build_array(jsonb_build_object(
+        'cost_item_id', (select v from pg_temp.t where k = 'det'), 'quantity', '999', 'cause', 'damaged'))));
+    assert false, 'more stock was written off than the store holds';
+  exception when others then
+    assert sqlerrm like '%there are only%' or sqlerrm like '%There are only%',
+      format('wrong refusal: %s', sqlerrm);
+  end;
+
+  v_dmg := public.save_damage_report(jsonb_build_object(
+    'circumstances', 'Two bottles split when a pallet fell in the store',
+    'stock_location_id', (select v from pg_temp.t where k = 'loc'),
+    'discovered_on', current_date::text,
+    'lines', jsonb_build_array(
+      jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'det'),
+        'quantity', '2', 'cause', 'damaged', 'note', 'Split on the floor'))));
+  insert into pg_temp.t values ('dmg1', v_dmg);
+
+  -- the value comes from the catalogue, not from the form
+  assert (select total_cost from public.damage_reports where id = v_dmg) = 170,
+    format('expected 2 x 85 = 170, got %s', (select total_cost from public.damage_reports where id = v_dmg));
+
+  -- nothing has left the shelf yet
+  assert (select quantity from public.stock_levels
+          where cost_item_id = (select v from pg_temp.t where k = 'det') and location_id = v_loc) = v_before,
+    'writing the report moved stock before anybody approved it';
+
+  -- and it cannot go up without evidence
+  begin
+    perform public.submit_damage_report(v_dmg);
+    assert false, 'a write-off was sent for approval with no evidence';
+  exception when others then
+    assert sqlerrm like '%evidence%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  insert into public.attachments (entity_type, entity_id, bucket, file_path, file_name, mime_type)
+  values ('damage_report', v_dmg, 'evidence', 'damage/' || v_dmg || '/split.jpg', 'split.jpg', 'image/jpeg');
+  assert public.damage_evidence_count(v_dmg) = 1, 'the photo was not counted as evidence';
+
+  perform public.submit_damage_report(v_dmg);
+  assert (select status from public.damage_reports where id = v_dmg) = 'pending_approval',
+    'the report did not go for approval';
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare
+  v_dmg uuid := (select v from pg_temp.t where k = 'dmg1');
+  v_app uuid; v_loc uuid := (select v from pg_temp.t where k = 'loc'); v_after numeric; v_j uuid;
+begin
+  select id into v_app from public.approval_requests
+  where doc_type = 'damaged_goods' and doc_id = v_dmg and status = 'pending';
+  assert v_app is not null, 'the write-off did not reach an approver';
+  assert (select summary from public.approval_requests where id = v_app) like '%photo%',
+    'the approver was not told there is evidence to look at';
+
+  perform public.decide_approval(v_app, true, null);
+  assert (select status from public.damage_reports where id = v_dmg) = 'approved', 'the write-off was not approved';
+
+  -- now, and only now, the stock is gone
+  select quantity into v_after from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'det') and location_id = v_loc;
+  assert v_after = 4, format('expected 4 detergent after writing off 2, got %s', v_after);
+
+  -- and it is on the books as a cost, not a silent correction
+  select journal_entry_id into v_j from public.damage_reports where id = v_dmg;
+  assert v_j is not null, 'the write-off was not posted to the ledger';
+  assert (select sum(debit) from public.journal_lines where entry_id = v_j) = 170,
+    'the journal does not carry the value written off';
+  assert (select status from public.journal_entries where id = v_j) = 'posted', 'the journal was left unposted';
+
+  -- an approved write-off is a posted record
+  begin
+    update public.damage_reports set status = 'draft' where id = v_dmg;
+    assert false, 'an approved write-off was reopened';
+  exception when others then
+    assert sqlerrm like '%posted record%' or sqlerrm like '%cannot be changed%',
+      format('wrong refusal: %s', sqlerrm);
+  end;
+
+  raise notice 'PASS damaged stock needs evidence, stays on the shelf until approval, then leaves with a journal behind it';
+end $$;
+select pg_temp.logout();
+
+-- ---------- 21. A contract's supply plan works out what is due and raises the requisition ----------
+select pg_temp.login('t.ops1@test.local');
+do $$
+declare
+  v_c uuid := (select v from pg_temp.t where k = 'contractA');
+  v_n int; v_due int; v_res jsonb; v_req uuid; v_days int;
+begin
+  v_n := public.save_contract_supply_plan(v_c, jsonb_build_array(
+    jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'det'),
+      'quantity_per_cycle', '4', 'restock_days', '30'),
+    jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'trl'),
+      'quantity_per_cycle', '10', 'restock_days', '90'),
+    jsonb_build_object('cost_item_id', '', 'quantity_per_cycle', '', 'restock_days', '')));
+  assert v_n = 2, format('expected 2 plan lines, got %s', v_n);
+
+  -- the detergent that went out on the waybill started its clock
+  assert (select last_supplied_on from public.contract_supply_plan
+          where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det'))
+         is not null,
+    'issuing stock against the contract did not start the restock clock';
+  select restock_days into v_days from public.contract_supply_plan
+  where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det');
+  assert (select next_restock_on from public.contract_supply_plan
+          where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det'))
+         = current_date + v_days,
+    'the next restock date was not counted from the day the goods went out';
+
+  -- the toilet rolls were never supplied, so they are due from the contract start date
+  select count(*) into v_due from public.v_contract_restock_due
+  where contract_id = v_c and days_to_go <= 0;
+  assert v_due = 1, format('expected 1 item due now, got %s', v_due);
+  assert (select item_code from public.v_contract_restock_due where contract_id = v_c and days_to_go <= 0) = 'CON-TRL',
+    'the wrong item came up as due';
+
+  -- the button on the contract turns what is due into a draft, ready to check over
+  v_res := public.requisition_from_contract(v_c, 0, null);
+  assert (v_res ->> 'created')::boolean, format('nothing was raised: %s', v_res ->> 'message');
+  v_req := (v_res ->> 'requisition_id')::uuid;
+  assert (select status from public.item_requisitions where id = v_req) = 'draft',
+    'the restock requisition skipped being checked over';
+  assert (select count(*) from public.requisition_lines where requisition_id = v_req) = 1,
+    'the draft did not carry exactly the items that are due';
+  assert (select quantity_requested from public.requisition_lines where requisition_id = v_req) = 10,
+    'the plan quantity was not carried onto the requisition';
+
+  -- taking an item off the plan stops it being due but keeps its history
+  v_n := public.save_contract_supply_plan(v_c, jsonb_build_array(
+    jsonb_build_object('cost_item_id', (select v from pg_temp.t where k = 'det'),
+      'quantity_per_cycle', '4', 'restock_days', '30')));
+  assert v_n = 1, 'the shortened plan was not saved';
+  assert (select count(*) from public.contract_supply_plan where contract_id = v_c) = 2,
+    'the dropped line was deleted instead of switched off';
+  assert not (select active from public.contract_supply_plan
+              where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'trl')),
+    'the dropped line is still active';
+  assert (select count(*) from public.v_contract_restock_due where contract_id = v_c) = 1,
+    'a switched-off line is still showing as due';
+
+  raise notice 'PASS a contract supply plan counts restock days from the day goods arrive and raises the next requisition itself';
+end $$;
+select pg_temp.logout();
+
+-- ---------- 22. A general store issue, which belongs to no contract or job ----------
+/* This path writes the stock movement and posts the journal itself, instead of going through
+   contract_supplies or job_order_actual_costs. It is the one route that has its own posting code,
+   so it gets its own test - plpgsql compiles lazily and untested branches fail in production. */
+select pg_temp.login('t.ops1@test.local');
+do $$
+declare v_req uuid; v_no text;
+begin
+  v_req := public.save_requisition(jsonb_build_object(
+    'purpose', 'general',
+    'stock_location_id', (select v from pg_temp.t where k = 'loc'),
+    'reason', 'Office cleaning cupboard',
+    'lines', jsonb_build_array(jsonb_build_object(
+      'cost_item_id', (select v from pg_temp.t where k = 'det'), 'quantity_requested', '1'))));
+  insert into pg_temp.t values ('req2', v_req);
+  v_no := public.submit_requisition(v_req);
+  assert v_no like 'REQ-%', format('requisition number looks wrong: %s', v_no);
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.manager1@test.local');
+select public.decide_approval(
+  (select id from public.approval_requests
+   where doc_type = 'item_requisition' and doc_id = (select v from pg_temp.t where k = 'req2')
+     and status = 'pending'), true, null);
+select pg_temp.logout();
+
+select pg_temp.login('t.store1@test.local');
+do $$
+declare
+  v_req uuid := (select v from pg_temp.t where k = 'req2');
+  v_loc uuid := (select v from pg_temp.t where k = 'loc');
+  v_before numeric; v_after numeric; v_res jsonb;
+begin
+  select quantity into v_before from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'det') and location_id = v_loc;
+
+  v_res := public.issue_requisition(v_req,
+    jsonb_build_array(jsonb_build_object('line_id',
+      (select id from public.requisition_lines where requisition_id = v_req), 'quantity', '1')),
+    'Office administrator');
+
+  assert v_res ->> 'status' = 'issued', format('expected issued, got %s', v_res ->> 'status');
+
+  select quantity into v_after from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'det') and location_id = v_loc;
+  assert v_after = v_before - 1, format('expected %s left, got %s', v_before - 1, v_after);
+
+  insert into pg_temp.t values ('gi2', (v_res ->> 'goods_issue_id')::uuid);
+
+  -- nothing was written against a contract, because it is not for one
+  assert not exists (select 1 from public.contract_supplies
+                     where notes like '%' || (v_res ->> 'waybill_no') || '%'),
+    'a general issue was logged against a contract';
+end $$;
+select pg_temp.logout();
+
+/* The journal check runs as the database owner, not as the store keeper: a store keeper cannot read
+   journal_entries, and under RLS an unreadable row counts as no row - which would make this assert
+   pass or fail for the wrong reason. */
+do $$
+declare v_j int; v_dr numeric; v_cr numeric;
+begin
+  select count(*) into v_j from public.journal_entries
+  where event_code = 'stock_issue' and source_type = 'goods_issue'
+    and source_id = (select v from pg_temp.t where k = 'gi2');
+  assert v_j = 1, format('expected one stock_issue journal for the general issue, got %s', v_j);
+
+  select sum(jl.debit), sum(jl.credit) into v_dr, v_cr
+  from public.journal_lines jl join public.journal_entries je on je.id = jl.entry_id
+  where je.source_type = 'goods_issue' and je.source_id = (select v from pg_temp.t where k = 'gi2');
+  assert v_dr = 85 and v_cr = 85, format('the general issue posted Dr %s / Cr %s', v_dr, v_cr);
+
+  raise notice 'PASS a general store issue moves stock and posts its own balanced journal with no contract or job attached';
+end $$;
+
+-- ---------- 23. A delivery and its invoice settle the clearing account between them ----------
+/* A delivery and its invoice rarely land on the same day. The receipt debits inventory and credits
+   goods-received-not-invoiced; approving the bill clears that and credits payables. This checks the
+   two halves actually net to nil, because a clearing account that never clears is worse than not
+   having one. */
+select pg_temp.login('t.acc1@test.local');
+do $$
+declare v_res jsonb; v_bill uuid;
+begin
+  v_res := public.bill_from_goods_receipt((select v from pg_temp.t where k = 'grn1'));
+  v_bill := (v_res ->> 'bill_id')::uuid;
+  insert into pg_temp.t values ('grnbill', v_bill);
+
+  -- 3 disinfectant at the awarded 100 each
+  assert (v_res ->> 'total')::numeric = 300, format('the bill came to %s', v_res ->> 'total');
+  assert (select count(*) from public.bill_lines where bill_id = v_bill) = 1, 'the bill lines are wrong';
+
+  -- the line carries no stock location, so approving it must not move stock a second time
+  assert (select stock_location_id from public.bill_lines where bill_id = v_bill) is null,
+    'the bill would move the stock again when it is approved';
+
+  -- a second bill for the same delivery is refused
+  begin
+    perform public.bill_from_goods_receipt((select v from pg_temp.t where k = 'grn1'));
+    assert false, 'the same delivery was billed twice';
+  exception when others then
+    assert sqlerrm like '%already been raised%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  perform public.submit_bill(v_bill);
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare v_app uuid; v_bill uuid := (select v from pg_temp.t where k = 'grnbill');
+begin
+  select id into v_app from public.approval_requests
+  where doc_type = 'supplier_bill' and doc_id = v_bill and status = 'pending';
+  assert v_app is not null, 'the bill did not go for approval';
+  perform public.decide_approval(v_app, true, null);
+  assert (select status from public.bills where id = v_bill) = 'approved', 'the bill was not approved';
+end $$;
+select pg_temp.logout();
+
+do $$
+declare v_grni numeric; v_qty numeric;
+begin
+  -- the clearing account nets to nil now that both halves have been posted
+  select coalesce(sum(jl.debit - jl.credit), 0) into v_grni
+  from public.journal_lines jl
+  join public.accounts a on a.id = jl.account_id
+  where a.code = '2050';
+  assert v_grni = 0, format('goods received not invoiced is left holding %s', v_grni);
+
+  -- and approving the bill did not move the stock a second time
+  select quantity into v_qty from public.stock_levels
+  where cost_item_id = (select v from pg_temp.t where k = 'dis')
+    and location_id = (select v from pg_temp.t where k = 'loc');
+  assert v_qty = 0, format('expected the disinfectant to be all issued, got %s on the shelf', v_qty);
+
+  raise notice 'PASS a delivery and its supplier bill clear the goods-received account between them and move the stock only once';
+end $$;
+
+-- ---------- 24. The books still balance after everything the store did ----------
+/* The trial balance is checked earlier in this file too, before any of the inventory work. Checking
+   it again here covers the postings the store chain adds: issuing to a contract, a general issue,
+   a delivery, a supplier bill and a damage write-off. */
+do $$
+declare v_dr numeric; v_cr numeric;
+begin
+  select sum(debit), sum(credit) into v_dr, v_cr from public.rpt_trial_balance(current_date);
+  assert v_dr = v_cr, format('trial balance is out: debits %s against credits %s', v_dr, v_cr);
+  raise notice 'PASS the trial balance still balances after issuing, buying, receiving and writing off stock';
 end $$;
 
 rollback;
