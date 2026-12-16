@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useForm, type FieldValues, type DefaultValues, type Path } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { ZodTypeAny } from 'zod';
-import { Archive, Pencil, Plus, Upload } from 'lucide-react';
+import { Archive, ArchiveRestore, Pencil, Plus, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import { friendlyError, nullify } from '@/lib/rpc';
@@ -74,7 +74,16 @@ export function CrudPage<T extends { id?: string; archived_at?: string | null }>
       <div className="flex justify-end gap-1">
         {extraActions?.(row)}
         {canEdit ? <Button variant="ghost" size="sm" aria-label="Edit" onClick={() => openForm(row)}><Pencil className="h-4 w-4" /></Button> : null}
-        {canEdit && archivable ? <Button variant="ghost" size="sm" aria-label={row.archived_at ? 'Restore' : 'Archive'} onClick={() => archive(row)}><Archive className="h-4 w-4" /></Button> : null}
+        {/* Restoring used the same icon as archiving, so nobody could see it was there. */}
+        {canEdit && archivable ? (
+          <Button variant={row.archived_at ? 'secondary' : 'ghost'} size="sm"
+            aria-label={row.archived_at ? 'Restore' : 'Archive'} title={row.archived_at ? 'Restore' : 'Archive'}
+            onClick={() => archive(row)}>
+            {row.archived_at
+              ? <><ArchiveRestore className="h-4 w-4" /> Restore</>
+              : <Archive className="h-4 w-4" />}
+          </Button>
+        ) : null}
       </div>
     ),
   };

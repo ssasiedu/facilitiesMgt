@@ -29,6 +29,7 @@ const EstimateTemplatesPage = L(() => import('./features/estimates/EstimateTempl
 const EstimatesPage = L(() => import('./features/estimates/EstimatesPage'));
 const EstimateBuilderPage = L(() => import('./features/estimates/EstimateBuilderPage'));
 const QuotationsPage = L(() => import('./features/estimates/QuotationsPage'));
+const ApprovalsPage = L(() => import('./features/approvals/ApprovalsPage'));
 const QuotationDetailPage = L(() => import('./features/estimates/QuotationDetailPage'));
 const JobOrdersPage = L(() => import('./features/job-orders/JobOrdersPage'));
 const JobOrderFormPage = L(() => import('./features/job-orders/JobOrderFormPage'));
@@ -122,6 +123,7 @@ export const router = createBrowserRouter([
       { path: 'estimates/cost-items', element: gate([...SALES, 'fleet_manager'], <CostItemsPage />) },
       { path: 'estimates/templates', element: gate(SALES, <EstimateTemplatesPage />) },
       { path: 'estimates/:id', element: gate(SALES, <EstimateBuilderPage />) },
+      { path: 'approvals', element: <ApprovalsPage /> },
       { path: 'quotations', element: gate(SALES, <QuotationsPage />) },
       { path: 'quotations/:id', element: gate(SALES, <QuotationDetailPage />) },
       { path: 'jobs', element: gate(JOBS, <JobOrdersPage />) },

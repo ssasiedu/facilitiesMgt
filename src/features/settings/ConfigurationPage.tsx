@@ -20,6 +20,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Spinner } from '@/components/ui/Spinner';
 import { SettingsTabs } from './SettingsTabs';
 import { ListOptionsCard } from './ListOptionsCard';
+import { ApprovalRoutesCard } from './ApprovalRoutesCard';
 import type { Tables } from '@/types/database';
 
 type Sequence = Tables<'document_sequences'>;
@@ -303,6 +304,8 @@ export default function ConfigurationPage() {
           </div>
         </Card>
       ) : null}
+
+      <ApprovalRoutesCard />
 
       <ListOptionsCard category="customer_sector" title="Customer sectors"
         description="The sectors offered when adding or editing a customer. Keeping them on a list rather than typed in each time is what lets the sector reports group properly."

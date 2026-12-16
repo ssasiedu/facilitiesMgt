@@ -1,9 +1,9 @@
 {
-  "name": "facilities-management",
+  "name": "ucsapp",
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "FacilitiesManagement – facility services operations, fleet, billing and accounting for Ghana",
+  "description": "UCSApp – facility services operations, fleet, billing and accounting for Ghana",
   "engines": { "node": ">=20" },
   "scripts": {
     "dev": "vite",

@@ -53,7 +53,7 @@ export function Header({ company, title, number, meta }: { company: CompanyInfo;
     <View style={{ marginBottom: 18 }}>
       <View style={s.between}>
         <View style={{ flexDirection: 'row', alignItems: 'center', maxWidth: '60%' }}>
-          {company.logo_url ? <Image src={company.logo_url} style={{ width: 54, height: 54, objectFit: 'contain', marginRight: 10 }} /> : null}
+          {company.logo_url ? <Image src={company.logo_url} style={{ width: 104, height: 104, objectFit: 'contain', marginRight: 14 }} /> : null}
           <View>
             <Text style={{ fontSize: 13, fontWeight: 700, color: brand }}>{company.name}</Text>
             {company.address ? <Text style={s.muted}>{company.address}{company.digital_address ? ` · ${company.digital_address}` : ''}</Text> : null}

@@ -1,6 +1,6 @@
 {
-  "name": "FacilitiesManagement",
-  "short_name": "Facilities",
+  "name": "UCSApp",
+  "short_name": "UCSApp",
   "description": "Jobs, fleet, field tasks, billing and accounting",
   "start_url": "/",
   "scope": "/",

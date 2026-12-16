@@ -8,6 +8,8 @@ export interface NavGroup { label: string; items: NavItem[] }
 
 export const NAV: NavGroup[] = [
   { label: 'Operations', items: [
+    // Everyone sees this: their own queue if they approve, their own requests if they raise.
+    { to: '/approvals', label: 'Approvals', icon: ShieldCheck, show: () => true },
     { to: '/jobs/today', label: 'Today board', icon: ClipboardCheck, show: (r) => hasAny(r, 'ops_officer', 'manager') },
     { to: '/jobs', label: 'Job orders', icon: ClipboardList, show: (r) => canView(r, 'jobs_raise') && !r.every((x) => x === 'driver') },
     { to: '/jobs/calendar', label: 'Dispatch calendar', icon: CalendarDays, show: (r) => hasAny(r, 'ops_officer', 'manager', 'fleet_manager', 'sales_exec', 'executive') },

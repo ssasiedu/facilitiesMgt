@@ -4701,6 +4701,11 @@ export type Database = {
       has_role: { Args: { p_role: string; }; Returns: Json };
       hold_job_order: { Args: { p_job_id: string; p_reason: string; }; Returns: Json };
       import_customers: { Args: { p_rows: Json; }; Returns: Json };
+      request_approval: { Args: { p_doc_type: string; p_doc_id: string; p_doc_no: string; p_summary: string; p_amount?: number | null; p_link?: string | null; }; Returns: string };
+      decide_approval: { Args: { p_request_id: string; p_approve: boolean; p_reason?: string | null; }; Returns: Json };
+      my_approvals: { Args: { p_status?: string | null; }; Returns: Json };
+      my_requests: { Args: Record<string, never>; Returns: Json };
+      approval_status: { Args: { p_doc_type: string; p_doc_id: string; }; Returns: Json };
       import_cost_items: { Args: { p_rows: Json; }; Returns: Json };
       import_employees: { Args: { p_rows: Json; }; Returns: Json };
       import_services: { Args: { p_rows: Json; }; Returns: Json };

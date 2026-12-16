@@ -40,7 +40,8 @@ begin
     ('t.zonal1@test.local', 'Test Zonal One', '0244000005', array['zonal_officer']),
     ('t.zonal2@test.local', 'Test Zonal Two', '0244000006', array['zonal_officer']),
     ('t.driver1@test.local', 'Test Driver One', '0244000007', array['driver']),
-    ('t.fleet1@test.local', 'Test Fleet Manager', '0244000008', array['fleet_manager'])) as x(email, name, phone, roles) loop
+    ('t.fleet1@test.local', 'Test Fleet Manager', '0244000008', array['fleet_manager']),
+    ('t.sales1@test.local', 'Test Sales Exec', '0244000009', array['sales_exec'])) as x(email, name, phone, roles) loop
     insert into auth.users (id, email) values (gen_random_uuid(), r.email) returning id into v_uid;
     select id into v_pid from public.profiles where user_id = v_uid;
     update public.profiles set full_name = r.name, phone = r.phone where id = v_pid;
@@ -907,6 +908,109 @@ begin
   perform pg_temp.logout();
 
   raise notice 'PASS master data imports tidy spreadsheet cells, report each row on its own and respect permissions';
+end $$;
+
+-- ---------- 18. Approvals go to a named manager, and land in their inbox ----------
+do $$
+declare
+  v_m1 uuid; v_m2 uuid; v_est uuid; v_req uuid; n int; v_status text; v_sms text;
+begin
+  select id into v_m1 from public.profiles where full_name = 'Test Manager One';
+  select id into v_m2 from public.profiles where full_name = 'Test Manager Two';
+
+  -- an approver who cannot approve is refused where it can be fixed: in Settings
+  begin
+    insert into public.approval_routes (doc_type, approver_profile_id)
+    values ('estimate', (select id from public.profiles where full_name = 'Test Driver One'));
+    assert false, 'a driver was accepted as an approver';
+  exception when others then
+    assert sqlerrm like '%Manager role%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  insert into public.approval_routes (doc_type, approver_profile_id) values ('estimate', v_m1);
+
+  -- an estimate below cost must go for approval
+  perform pg_temp.login('t.sales1@test.local');
+  insert into public.estimates (customer_id, service_id, title, visits_per_period, visit_period,
+    contract_months, is_recurring, target_margin_pct, tax_pct, proposed_price, status)
+  select c.id, s.id, 'Approval routing test', 4, 'month', 6, true, 25, 15, 100, 'draft'
+  from public.customers c, public.services s limit 1
+  returning id into v_est;
+  insert into public.estimate_lines (estimate_id, category, description, quantity, unit_cost)
+  values (v_est, 'labour', 'Crew', 10, 500);
+  update public.estimates set requires_approval = true where id = v_est;
+
+  perform public.submit_estimate(v_est);
+  perform pg_temp.logout();
+
+  -- it was routed to the named manager, not broadcast at the role
+  select id, status into v_req, v_status from public.approval_requests
+  where doc_type = 'estimate' and doc_id = v_est;
+  assert v_req is not null, 'submitting raised no approval request';
+  assert v_status = 'pending', format('request status is %s', v_status);
+  assert (select approver_profile_id from public.approval_requests where id = v_req) = v_m1,
+    'the request was not routed to the configured approver';
+
+  -- and that manager was texted
+  select body into v_sms from public.notifications
+  where event_code = 'approval_request' and channel = 'sms' and related_id = v_req;
+  assert v_sms is not null, 'the approver was not sent an SMS';
+  assert v_sms like '%needs your approval%', format('wrong SMS wording: %s', v_sms);
+  assert (select recipient_phone from public.notifications where related_id = v_req and channel = 'sms')
+         = public.normalize_phone('0244000001'), 'the SMS went to the wrong number';
+
+  -- the wrong manager cannot decide it
+  perform pg_temp.login('t.manager2@test.local');
+  begin
+    perform public.decide_approval(v_req, true, null);
+    assert false, 'a manager approved something routed to someone else';
+  exception when others then
+    assert sqlerrm like '%someone else%', format('wrong refusal: %s', sqlerrm);
+  end;
+  perform pg_temp.logout();
+
+  perform pg_temp.login('t.manager1@test.local');
+
+  -- it shows in that manager's inbox
+  select count(*) into n from public.my_approvals('pending') where id = v_req;
+  assert n = 1, 'the request is not in the approver''s inbox';
+
+  -- a rejection without a reason is refused: the requester must know what to change
+  begin
+    perform public.decide_approval(v_req, false, '   ');
+    assert false, 'a rejection with no reason was accepted';
+  exception when others then
+    assert sqlerrm like '%reason%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- approving drives the document's own workflow, not a status set by hand here
+  perform public.decide_approval(v_req, true, null);
+  assert (select status from public.estimates where id = v_est) = 'approved',
+    'the estimate was not approved by its own workflow';
+  assert (select status from public.approval_requests where id = v_req) = 'approved', 'the request was not closed';
+  assert (select decided_by from public.approval_requests where id = v_req) = v_m1, 'the decider was not recorded';
+
+  -- and it leaves the inbox
+  assert (select count(*) from public.my_approvals('pending') where id = v_req) = 0,
+    'a decided request is still in the inbox';
+
+  -- deciding twice is refused
+  begin
+    perform public.decide_approval(v_req, true, null);
+    assert false, 'the same request was decided twice';
+  exception when others then
+    assert sqlerrm like '%already%', format('wrong refusal: %s', sqlerrm);
+  end;
+  perform pg_temp.logout();
+
+  -- the person who raised it can see where it got to
+  perform pg_temp.login('t.sales1@test.local');
+  select status into v_status from public.approval_status('estimate', v_est);
+  assert v_status = 'approved', format('the requester sees %s', v_status);
+  assert (select count(*) from public.my_requests() where id = v_req) = 1, 'it is not in my requests';
+  perform pg_temp.logout();
+
+  raise notice 'PASS approvals route to a named manager, text them, enforce who decides, and drive the document''s own workflow';
 end $$;
 
 rollback;
