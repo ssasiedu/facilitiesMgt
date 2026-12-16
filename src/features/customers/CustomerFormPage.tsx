@@ -58,8 +58,8 @@ export default function CustomerFormPage() {
   const termOptions = terms.options;
   const { data: staff } = useStaff();
   const [dupes, setDupes] = useState<Duplicate[]>([]);
-  const { data: existing, isLoading } = useQuery({
-    queryKey: ['customer', id], enabled: !!id,
+  const { data: existing, isLoading, error: loadError, refetch } = useQuery({
+    queryKey: ['customer', id], enabled: !!id, retry: false,
     queryFn: async () => check(await supabase.from('customers').select('*').eq('id', id!).single()) as Customer,
   });
   const form = useForm<CustomerForm>({ resolver: zodResolver(customerSchema), defaultValues: { ...empty, zone_id: is('zonal_officer') && !is('manager', 'sales_exec', 'ops_officer') ? zoneIds[0] ?? '' : '' } });
@@ -95,6 +95,30 @@ export default function CustomerFormPage() {
   });
 
   if (id && isLoading) return <PageSkeleton />;
+
+  /* If the record cannot be read, say so rather than rendering the form.
+     Without this the page fell back to its blank defaults and looked like a customer whose details
+     had vanished - the same screen you get for a brand new one. A form that silently shows nothing
+     is worse than an error, because saving it would have written those blanks over the real record. */
+  if (id && (loadError || !existing)) {
+    return (
+      <div>
+        <PageHeader title="Could not open this customer" back={`/customers/${id}`} />
+        <Card>
+          <p className="text-sm text-stone-700">
+            {loadError
+              ? (loadError as Error).message
+              : 'This customer could not be found. It may have been archived, or your role may not cover it.'}
+          </p>
+          <div className="mt-3 flex gap-2">
+            <Button onClick={() => void refetch()}>Try again</Button>
+            <Button variant="secondary" onClick={() => navigate(`/customers/${id}`)}>Back to the customer</Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <form onSubmit={onSubmit} noValidate>
       <PageHeader title={id ? `Edit ${existing?.display_name ?? 'customer'}` : 'New customer'} back={id ? `/customers/${id}` : '/customers'}
