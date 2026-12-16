@@ -429,6 +429,7 @@ export type Database = {
           updated_at: string;
           default_payment_terms: string;
           payment_request_mode: string;
+          customer_portal_enabled: boolean;
         };
         Insert: {
           id?: number;
@@ -468,6 +469,7 @@ export type Database = {
           updated_at?: string;
           default_payment_terms?: string;
           payment_request_mode?: string;
+          customer_portal_enabled?: boolean;
         };
         Update: {
           id?: number;
@@ -507,6 +509,7 @@ export type Database = {
           updated_at?: string;
           default_payment_terms?: string;
           payment_request_mode?: string;
+          customer_portal_enabled?: boolean;
         };
         Relationships: [];
       };
@@ -4728,6 +4731,10 @@ export type Database = {
       bill_from_goods_receipt: { Args: { p_goods_receipt_id: string; }; Returns: Json };
       purchasing_queue: { Args: Record<string, never>; Returns: Json };
       damage_evidence_count: { Args: { p_damage_report_id: string; }; Returns: number };
+      // --- customer portal and support tickets (migration 0040) ---
+      reply_to_ticket: { Args: { p_ticket_id: string; p_body: string; p_internal?: boolean | null; p_notify?: boolean | null; }; Returns: Json };
+      set_ticket_status: { Args: { p_ticket_id: string; p_status: string; p_assign_to?: string | null; }; Returns: Json };
+      raise_ticket_for_customer: { Args: { p_customer_id: string; p_subject: string; p_body?: string | null; p_category?: string | null; p_via?: string | null; }; Returns: Json };
       save_damage_report: { Args: { p: Json; }; Returns: string };
       submit_damage_report: { Args: { p_damage_report_id: string; }; Returns: string };
       cancel_damage_report: { Args: { p_damage_report_id: string; p_reason: string; }; Returns: Json };

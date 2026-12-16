@@ -681,7 +681,7 @@ grant execute on function public.contract_month_figures(uuid, date) to authentic
 -- ---------------------------------------------------------------------------- message template
 insert into public.notification_templates (event_code, channel, name, body, active) values
   ('requisition_approved', 'sms', 'Requisition approved (store keeper)',
-   '{{company_name}}: {{doc_no}} is approved. {{item_count}} item(s) to give out, needed by {{needed_by}}. Open the Store screen to issue them.', true)
+   '{company_name}: {doc_no} is approved. {item_count} item(s) to give out, needed by {needed_by}. Open the Store screen to issue them.', true)
 on conflict (event_code, channel) do nothing;
 
 -- -------------------------------------------------------------------------------------------- RLS

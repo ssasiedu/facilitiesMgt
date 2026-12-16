@@ -49,5 +49,11 @@ verify_jwt = false
 [functions.public-survey]
 verify_jwt = false
 
+# The customer portal has no Supabase login of its own: a customer proves who they are with a code
+# texted to the number on their record, and then with the session token the function issues. Both
+# are checked inside the function, so the gateway must not demand a JWT it will never be given.
+[functions.portal]
+verify_jwt = false
+
 [functions.invite-user]
 verify_jwt = true

@@ -49,7 +49,8 @@ export default function ConfigurationPage() {
     defaultValues: {
       segregation_of_duties: true, estimate_margin_threshold: 20, contract_margin_threshold: 20,
       overdue_reminder_days: '1, 7, 14, 30', survey_expiry_days: 30, survey_low_score: 3, survey_low_nps: 6,
-      fiscal_year_start_month: 1, lock_date: '', online_payments_enabled: false, payment_request_mode: 'link',
+      fiscal_year_start_month: 1, lock_date: '', online_payments_enabled: false,
+      customer_portal_enabled: true, payment_request_mode: 'link',
       sms_provider: '', email_provider: '', payment_provider: '',
     },
   });
@@ -67,6 +68,7 @@ export default function ConfigurationPage() {
       fiscal_year_start_month: settings.fiscal_year_start_month,
       lock_date: settings.lock_date ?? '',
       online_payments_enabled: settings.online_payments_enabled,
+      customer_portal_enabled: settings.customer_portal_enabled,
       payment_request_mode: settings.payment_request_mode === 'prompt' ? 'prompt' : 'link',
       sms_provider: settings.sms_provider,
       email_provider: settings.email_provider,
@@ -192,6 +194,10 @@ export default function ConfigurationPage() {
           <div className="mt-3">
             <Checkbox label="Let customers pay invoices online" {...form.register('online_payments_enabled')}
               hint="Adds a Pay now button to the invoice link. The provider keys stay in Edge Function secrets." />
+          </div>
+          <div className="mt-3">
+            <Checkbox label="Open the customer portal" {...form.register('customer_portal_enabled')}
+              hint="Customers sign in at /portal with a code texted to the number on their record, and see their invoices, statement and surveys. Unticking this shuts it immediately, including anyone already signed in." />
           </div>
           <div className="mt-3">
             <Select label="How staff request a payment" {...form.register('payment_request_mode')}

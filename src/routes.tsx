@@ -15,6 +15,7 @@ const PublicInvoice = L(() => import('./pages/public/PublicInvoice'));
 const PublicReceipt = L(() => import('./pages/public/PublicReceipt'));
 const PublicStatement = L(() => import('./pages/public/PublicStatement'));
 const PublicSurvey = L(() => import('./pages/public/PublicSurvey'));
+const CustomerPortal = L(() => import('./pages/public/CustomerPortal'));
 
 const HomePage = L(() => import('./features/dashboard/HomePage'));
 const DashboardPage = L(() => import('./features/dashboard/DashboardPage'));
@@ -30,6 +31,8 @@ const EstimatesPage = L(() => import('./features/estimates/EstimatesPage'));
 const EstimateBuilderPage = L(() => import('./features/estimates/EstimateBuilderPage'));
 const QuotationsPage = L(() => import('./features/estimates/QuotationsPage'));
 const ApprovalsPage = L(() => import('./features/approvals/ApprovalsPage'));
+const SupportTicketsPage = L(() => import('./features/support/SupportTicketsPage'));
+const SupportTicketPage = L(() => import('./features/support/SupportTicketPage'));
 const RequisitionsPage = L(() => import('./features/requisitions/RequisitionsPage'));
 const RequisitionFormPage = L(() => import('./features/requisitions/RequisitionFormPage'));
 const RequisitionDetailPage = L(() => import('./features/requisitions/RequisitionDetailPage'));
@@ -119,6 +122,8 @@ export const router = createBrowserRouter([
   { path: '/p/receipt/:token', element: pub(<PublicReceipt />) },
   { path: '/p/statement/:token', element: pub(<PublicStatement />) },
   { path: '/p/survey/:token', element: pub(<PublicSurvey />) },
+  // the customer portal: its own sign-in, outside the staff app entirely
+  { path: '/portal', element: pub(<CustomerPortal />) },
   {
     path: '/',
     element: <ProtectedRoute><AppLayout /></ProtectedRoute>,
@@ -140,6 +145,8 @@ export const router = createBrowserRouter([
       { path: 'estimates/templates', element: gate(SALES, <EstimateTemplatesPage />) },
       { path: 'estimates/:id', element: gate(SALES, <EstimateBuilderPage />) },
       { path: 'approvals', element: <ApprovalsPage /> },
+      { path: 'support', element: gate(CUST, <SupportTicketsPage />) },
+      { path: 'support/:id', element: gate(CUST, <SupportTicketPage />) },
       { path: 'requisitions', element: gate(REQS, <RequisitionsPage />) },
       { path: 'requisitions/new', element: gate(REQS, <RequisitionFormPage />) },
       { path: 'requisitions/:id', element: gate(REQS, <RequisitionDetailPage />) },

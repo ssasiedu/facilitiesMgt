@@ -29,6 +29,7 @@ export const NAV: NavGroup[] = [
   ] },
   { label: 'Sales', items: [
     { to: '/customers', label: 'Customers', icon: Contact, show: (r) => canView(r, 'customers') },
+    { to: '/support', label: 'Customer messages', icon: MessageSquare, show: (r) => canView(r, 'customers') },
     { to: '/leads', label: 'Leads', icon: Target, show: (r) => canView(r, 'leads') },
     { to: '/estimates', label: 'Estimates', icon: Calculator, show: (r) => canView(r, 'estimates') },
     { to: '/quotations', label: 'Quotations', icon: FileText, show: (r) => canView(r, 'estimates') },

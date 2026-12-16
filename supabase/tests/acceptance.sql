@@ -1692,4 +1692,399 @@ begin
   raise notice 'PASS the trial balance still balances after issuing, buying, receiving and writing off stock';
 end $$;
 
+-- ---------- 25. The customer portal: who gets in, and whose invoices they see ----------
+/* The portal is the first door in this system for somebody who does not work here, so these checks
+   are about the door rather than the rooms behind it. The hashes below stand in for what the Edge
+   Function computes; the database only ever sees hashes, which is the point. */
+do $$
+declare
+  v_res jsonb; v_cust uuid := (select v from pg_temp.t where k = 'cust');
+  v_other uuid := (select v from pg_temp.t where k = 'companyA');
+  v_tok text := repeat('a', 64); v_tok2 text := repeat('b', 64);
+  v_phone text; v_other_phone text; v_contact_phone text;
+  v_got uuid; v_n int;
+begin
+  select phone into v_phone from public.customers where id = v_cust;
+  select company_phone into v_other_phone from public.customers where id = v_other;
+  select phone into v_contact_phone from public.customer_contacts
+  where customer_id = v_other and is_primary limit 1;
+
+  assert v_phone = '233244123456', format('the test phone normalised to %s', v_phone);
+
+  -- a number is matched on the customer record, the company number, or a named contact
+  select customer_id into v_got from public.portal_customer_by_phone(v_phone);
+  assert v_got = v_cust, 'a customer was not found by their own number';
+  select customer_id into v_got from public.portal_customer_by_phone(v_other_phone);
+  assert v_got = v_other, 'a company was not found by its switchboard number';
+  select customer_id into v_got from public.portal_customer_by_phone(v_contact_phone);
+  assert v_got = v_other, 'a company was not found through its named contact';
+  select customer_id into v_got from public.portal_customer_by_phone('233200000000');
+  assert v_got is null, 'a number that belongs to nobody matched a customer';
+
+  -- a number nobody holds gets no code, and neither does a malformed one
+  v_res := public.portal_start_otp('233200000000', 'hash-x', 10, null);
+  assert not (v_res ->> 'send')::boolean and v_res ->> 'reason' = 'no_customer',
+    format('a stranger was sent a code: %s', v_res::text);
+  v_res := public.portal_start_otp('0244123456', 'hash-x', 10, null);
+  assert not (v_res ->> 'send')::boolean and v_res ->> 'reason' = 'bad_phone',
+    'an unnormalised number was accepted';
+
+  -- a real customer gets one
+  v_res := public.portal_start_otp(v_phone, 'hash-1', 10, '1.2.3.4');
+  assert (v_res ->> 'send')::boolean, format('a real customer was refused: %s', v_res::text);
+  assert (v_res ->> 'customer_id')::uuid = v_cust, 'the code was tied to the wrong customer';
+
+  -- asking again retires the first code, so only the newest one can be used
+  v_res := public.portal_start_otp(v_phone, 'hash-2', 10, null);
+  assert (v_res ->> 'send')::boolean, 'a second request was refused too early';
+  select count(*) into v_n from public.portal_otps
+  where phone = v_phone and consumed_at is null;
+  assert v_n = 1, format('expected one live code, found %s', v_n);
+
+  -- three in a quarter of an hour is the limit, so nobody else's phone can be used as a doorbell
+  v_res := public.portal_start_otp(v_phone, 'hash-3', 10, null);
+  assert (v_res ->> 'send')::boolean, 'the third request was refused';
+  v_res := public.portal_start_otp(v_phone, 'hash-4', 10, null);
+  assert not (v_res ->> 'send')::boolean and v_res ->> 'reason' = 'too_many_recent',
+    format('a fourth code went out within fifteen minutes: %s', v_res::text);
+
+  -- the daily cap holds even once the fifteen minutes have passed
+  update public.portal_otps set created_at = now() - interval '20 minutes' where phone = v_phone;
+  for v_n in 1..7 loop
+    v_res := public.portal_start_otp(v_phone, 'hash-d' || v_n, 10, null);
+    assert (v_res ->> 'send')::boolean, format('request %s inside the daily cap was refused', v_n);
+    update public.portal_otps set created_at = now() - interval '20 minutes' where phone = v_phone;
+  end loop;
+  v_res := public.portal_start_otp(v_phone, 'hash-over', 10, null);
+  assert not (v_res ->> 'send')::boolean and v_res ->> 'reason' = 'too_many_today',
+    format('the daily cap did not hold: %s', v_res::text);
+
+  -- start clean for the sign-in checks
+  delete from public.portal_otps where phone = v_phone;
+
+  raise notice 'PASS the portal only sends codes to numbers already on a customer record, and caps how many';
+end $$;
+
+do $$
+declare
+  v_res jsonb; v_cust uuid := (select v from pg_temp.t where k = 'cust');
+  v_phone text; v_tok text := repeat('a', 64); v_n int;
+begin
+  select phone into v_phone from public.customers where id = v_cust;
+
+  -- checking a code before asking for one
+  v_res := public.portal_verify_otp(v_phone, 'right', v_tok, 'test');
+  assert not (v_res ->> 'ok')::boolean and v_res ->> 'reason' = 'no_code',
+    format('a code was accepted before one was asked for: %s', v_res::text);
+
+  perform public.portal_start_otp(v_phone, 'right', 10, null);
+
+  -- a wrong code is counted and the person is told how many tries are left
+  v_res := public.portal_verify_otp(v_phone, 'wrong', v_tok, 'test');
+  assert not (v_res ->> 'ok')::boolean and v_res ->> 'reason' = 'wrong_code',
+    format('a wrong code was accepted: %s', v_res::text);
+  assert (v_res ->> 'tries_left')::int = 4, format('tries left reported as %s', v_res ->> 'tries_left');
+
+  -- five wrong tries burn the code rather than the phone, so they can simply ask for another
+  for v_n in 1..4 loop
+    v_res := public.portal_verify_otp(v_phone, 'wrong', v_tok, 'test');
+  end loop;
+  assert (select consumed_at is not null from public.portal_otps where phone = v_phone
+          order by created_at desc limit 1),
+    'a code survived five wrong tries';
+  assert public.portal_start_otp(v_phone, 'right2', 10, null) ->> 'send' = 'true',
+    'the phone itself was locked out instead of the code';
+
+  -- an expired code is refused
+  update public.portal_otps set expires_at = now() - interval '1 minute'
+  where phone = v_phone and consumed_at is null;
+  v_res := public.portal_verify_otp(v_phone, 'right2', v_tok, 'test');
+  assert not (v_res ->> 'ok')::boolean and v_res ->> 'reason' = 'expired',
+    format('an expired code was accepted: %s', v_res::text);
+
+  -- and the right code, in time, opens a session
+  perform public.portal_start_otp(v_phone, 'right3', 10, null);
+  v_res := public.portal_verify_otp(v_phone, 'right3', v_tok, 'Test browser');
+  assert (v_res ->> 'ok')::boolean, format('the right code was refused: %s', v_res::text);
+  assert (v_res ->> 'customer_id')::uuid = v_cust, 'the session was opened for the wrong customer';
+  assert public.portal_session_customer(v_tok) = v_cust, 'the session does not resolve to the customer';
+
+  -- a code cannot be used twice
+  v_res := public.portal_verify_otp(v_phone, 'right3', repeat('c', 64), 'test');
+  assert not (v_res ->> 'ok')::boolean, 'the same code opened a second session';
+
+  raise notice 'PASS a wrong code burns the code and not the number, an expired one is refused, and the right one opens a session';
+end $$;
+
+do $$
+declare
+  v_cust uuid := (select v from pg_temp.t where k = 'cust');
+  v_other uuid := (select v from pg_temp.t where k = 'companyA');
+  v_tok text := repeat('a', 64); v_other_tok text := repeat('d', 64);
+  v_other_phone text; v_res jsonb; v_invoices jsonb; v_n int;
+begin
+  -- a session for one customer never shows another's papers
+  select company_phone into v_other_phone from public.customers where id = v_other;
+  perform public.portal_start_otp(v_other_phone, 'oh', 10, null);
+  perform public.portal_verify_otp(v_other_phone, 'oh', v_other_tok, 'test');
+
+  v_res := public.portal_overview(v_tok);
+  assert (v_res ->> 'customer_name') = (select display_name from public.customers where id = v_cust),
+    'the overview named the wrong customer';
+
+  v_invoices := public.portal_invoices(v_tok);
+  select count(*) into v_n from jsonb_array_elements(v_invoices) e
+  where not exists (select 1 from public.invoices i
+                    where i.id = (e ->> 'id')::uuid and i.customer_id = v_cust);
+  assert v_n = 0, format('%s invoices belonging to somebody else were served', v_n);
+
+  -- drafts are nobody's debt yet, so they are not shown
+  select count(*) into v_n from jsonb_array_elements(public.portal_invoices(v_other_tok)) e
+  where e ->> 'status' in ('draft', 'void');
+  assert v_n = 0, 'a draft or voided invoice was shown to a customer';
+
+  -- a revoked session stops working immediately
+  perform public.portal_sign_out(v_other_tok);
+  begin
+    perform public.portal_overview(v_other_tok);
+    assert false, 'a signed-out session still worked';
+  exception when others then
+    assert sqlerrm like '%sign in again%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- so does an expired one
+  update public.portal_sessions set expires_at = now() - interval '1 day' where token_hash = v_tok;
+  begin
+    perform public.portal_invoices(v_tok);
+    assert false, 'an expired session still worked';
+  exception when others then
+    assert sqlerrm like '%sign in again%', format('wrong refusal: %s', sqlerrm);
+  end;
+  update public.portal_sessions set expires_at = now() + interval '14 days' where token_hash = v_tok;
+
+  -- and a token nobody issued never worked in the first place
+  begin
+    perform public.portal_overview(repeat('f', 64));
+    assert false, 'an invented token was accepted';
+  exception when others then
+    assert sqlerrm like '%sign in again%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  raise notice 'PASS a portal session sees only its own customer, and stops working when it is signed out or expires';
+end $$;
+
+-- ---------- 26. Support tickets from the portal and the office's reply ----------
+do $$
+declare
+  v_tok text := repeat('a', 64); v_res jsonb; v_ticket uuid; v_n int;
+  v_cust uuid := (select v from pg_temp.t where k = 'cust');
+begin
+  -- a message needs a subject and more than a grunt
+  begin
+    perform public.portal_create_ticket(v_tok, '  ', 'The bins were not emptied this morning.');
+    assert false, 'a message with no subject was accepted';
+  exception when others then
+    assert sqlerrm like '%subject%', format('wrong refusal: %s', sqlerrm);
+  end;
+  begin
+    perform public.portal_create_ticket(v_tok, 'Bins', 'help');
+    assert false, 'a one-word complaint was accepted';
+  exception when others then
+    assert sqlerrm like '%sentence or two%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  v_res := public.portal_create_ticket(v_tok, 'Bins not emptied',
+    'The bins at the back gate were not emptied on Tuesday or Wednesday this week.',
+    'missed_visit', 'Ama');
+  v_ticket := (v_res ->> 'ticket_id')::uuid;
+  insert into pg_temp.t values ('ticket1', v_ticket);
+  assert v_res ->> 'ticket_no' like 'TKT-%', format('ticket number looks wrong: %s', v_res ->> 'ticket_no');
+  assert (select customer_id from public.support_tickets where id = v_ticket) = v_cust,
+    'the ticket was filed against the wrong customer';
+  assert (select count(*) from public.ticket_messages where ticket_id = v_ticket and from_customer) = 1,
+    'the customer''s own words were not saved';
+
+  -- the office is told in the app
+  assert exists (select 1 from public.in_app_notifications n
+                 join public.user_roles ur on ur.profile_id = n.profile_id
+                 where ur.role_code = 'ops_officer' and n.title like 'New message from%'),
+    'nobody in the office was told about the message';
+
+  -- the reply number is the one they signed in with
+  assert (select contact_phone from public.support_tickets where id = v_ticket)
+         = (select phone from public.customers where id = v_cust),
+    'the ticket did not record a number to reply to';
+
+  -- a customer cannot reply to somebody else's ticket
+  begin
+    perform public.portal_reply_ticket(repeat('a', 64), gen_random_uuid(), 'Any news?');
+    assert false, 'a reply was accepted on a ticket that does not exist';
+  exception when others then
+    assert sqlerrm like '%not one of yours%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  raise notice 'PASS a customer can raise a message from the portal and the office is told about it';
+end $$;
+
+select pg_temp.login('t.ops1@test.local');
+do $$
+declare v_ticket uuid := (select v from pg_temp.t where k = 'ticket1');
+begin
+  -- a complaint cannot be marked resolved before anybody has answered it
+  begin
+    perform public.set_ticket_status(v_ticket, 'resolved');
+    assert false, 'a ticket was resolved without a reply';
+  exception when others then
+    assert sqlerrm like '%Reply to the customer%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- an internal note is not an answer either
+  perform public.reply_to_ticket(v_ticket, 'Checked the route sheet, the truck skipped the back gate.', true, false);
+  begin
+    perform public.set_ticket_status(v_ticket, 'resolved');
+    assert false, 'an internal note counted as answering the customer';
+  exception when others then
+    assert sqlerrm like '%Reply to the customer%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- answering moves it along, assigns it, and queues the customer a text
+  perform public.reply_to_ticket(v_ticket,
+    'Sorry about that. The crew will clear the back gate tomorrow morning and we have told the supervisor.',
+    false, true);
+  assert (select status from public.support_tickets where id = v_ticket) = 'in_progress',
+    'answering did not move the ticket on';
+  assert (select assigned_to from public.support_tickets where id = v_ticket) is not null,
+    'answering did not give the ticket an owner';
+  assert (select first_replied_at from public.support_tickets where id = v_ticket) is not null,
+    'the first reply was not timed';
+  assert exists (select 1 from public.notifications
+                 where event_code = 'ticket_reply' and related_id = v_ticket and channel = 'sms'),
+    'the customer was not told a reply is waiting';
+  -- the reply itself goes in the portal, not in the text
+  assert (select body from public.notifications
+          where event_code = 'ticket_reply' and related_id = v_ticket limit 1) not like '%back gate tomorrow%',
+    'the reply was sent by text instead of being kept in the portal';
+
+  -- now it can be resolved
+  perform public.set_ticket_status(v_ticket, 'resolved');
+  assert (select status from public.support_tickets where id = v_ticket) = 'resolved', 'it did not resolve';
+end $$;
+select pg_temp.logout();
+
+do $$
+declare v_ticket uuid := (select v from pg_temp.t where k = 'ticket1'); v_tok text := repeat('a', 64);
+begin
+  -- the customer writing back reopens it, because resolved is the office's opinion, not theirs
+  perform public.portal_reply_ticket(v_tok, v_ticket, 'They came, but only took the front bins.');
+  assert (select status from public.support_tickets where id = v_ticket) = 'open',
+    'a customer writing back did not reopen the ticket';
+
+  -- the customer sees the office's reply but never the internal note
+  assert (select count(*) from jsonb_array_elements(public.portal_tickets(v_tok)) t,
+                 jsonb_array_elements(t -> 'messages') m
+          where m ->> 'body' like '%route sheet%') = 0,
+    'an internal note was shown to the customer';
+  assert (select count(*) from jsonb_array_elements(public.portal_tickets(v_tok)) t,
+                 jsonb_array_elements(t -> 'messages') m
+          where m ->> 'body' like '%told the supervisor%') = 1,
+    'the customer cannot see the reply';
+
+  raise notice 'PASS the office must answer before resolving, the customer reopens it by writing back, and internal notes stay internal';
+end $$;
+
+-- ---------- 27. The portal tables are not readable from any browser session ----------
+/* The two portal tables hold what amounts to the keys to somebody else's account. Nothing that
+   reaches the browser - no role, not even Super Admin - reads them; only the service-role Edge
+   Function does, and it bypasses RLS. */
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare v_n int;
+begin
+  /* The grant itself is revoked, so this is a hard refusal rather than an empty result. Either
+     would be safe; a refusal is better, because an empty table invites somebody to "fix" the
+     missing policy. */
+  begin
+    select count(*) into v_n from public.portal_sessions;
+    assert false, format('a manager could read %s portal sessions', v_n);
+  exception when insufficient_privilege then
+    null;
+  end;
+  begin
+    select count(*) into v_n from public.portal_otps;
+    assert false, format('a manager could read %s sign-in codes', v_n);
+  exception when insufficient_privilege then
+    null;
+  end;
+
+  -- and the portal's own functions are not callable from a browser session
+  begin
+    perform public.portal_overview(repeat('a', 64));
+    assert false, 'a staff login could call the portal functions';
+  exception when insufficient_privilege then
+    null;  -- exactly what should happen
+  when others then
+    assert sqlerrm like '%permission denied%', format('wrong refusal: %s', sqlerrm);
+  end;
+end $$;
+select pg_temp.logout();
+
+do $$
+declare v_live int;
+begin
+  -- the owner can still see them, which is what the Edge Function does
+  select count(*) into v_live from public.portal_sessions where revoked_at is null;
+  assert v_live > 0, 'the sessions were not there to be hidden in the first place';
+
+  -- housekeeping clears spent codes and dead sessions
+  update public.portal_otps set created_at = now() - interval '3 days';
+  perform public.portal_cleanup();
+  assert (select count(*) from public.portal_otps) = 0, 'spent codes were not cleared';
+
+  raise notice 'PASS no browser session can read portal codes or sessions, and spent ones are cleared away';
+end $$;
+
+-- ---------- 28. Turning the portal off closes the door ----------
+do $$
+declare v_res jsonb; v_phone text;
+begin
+  select phone into v_phone from public.customers where id = (select v from pg_temp.t where k = 'cust');
+  update public.company_settings set customer_portal_enabled = false where id = 1;
+
+  v_res := public.portal_start_otp(v_phone, 'nope', 10, null);
+  assert not (v_res ->> 'send')::boolean and v_res ->> 'reason' = 'portal_disabled',
+    format('a code went out with the portal switched off: %s', v_res::text);
+
+  begin
+    perform public.portal_overview(repeat('a', 64));
+    assert false, 'a live session still worked with the portal switched off';
+  exception when others then
+    assert sqlerrm like '%switched off%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  update public.company_settings set customer_portal_enabled = true where id = 1;
+  assert public.portal_session_customer(repeat('a', 64)) is not null,
+    'switching the portal back on did not restore the session';
+
+  raise notice 'PASS switching the portal off stops new sign-ins and existing sessions alike';
+end $$;
+
+-- ---------- 29. The nightly job runs, including the chores added since ----------
+/* job_nightly had no test, and 0040 added two calls to it. A scheduled job that throws at one in
+   the morning fails silently until somebody notices the overdue invoices stopped being marked, so
+   it is worth running once here where a failure is loud. */
+do $$
+declare v_res jsonb;
+begin
+  v_res := public.job_nightly();
+  assert v_res ? 'overdue', 'the nightly job did not report what it marked overdue';
+  assert v_res ? 'restock_reminders', 'the restock reminder was not wired into the nightly job';
+  assert v_res ? 'portal_rows_cleared', 'the portal clean-up was not wired into the nightly job';
+
+  -- and it is safe to run twice, which is what happens after a retry
+  v_res := public.job_nightly();
+  assert v_res ? 'overdue', 'the nightly job is not safe to run twice';
+
+  raise notice 'PASS the nightly job runs end to end, including the restock reminder and the portal clean-up';
+end $$;
+
 rollback;

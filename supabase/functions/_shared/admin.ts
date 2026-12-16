@@ -48,6 +48,8 @@ export interface CompanySettings {
   online_payments_enabled: boolean;
   /** How a staff payment request is sent. A prompt needs Hubtel's Receive Money capability. */
   payment_request_mode: "link" | "prompt";
+  /** The customer portal's own switch, so it can be shut without a deploy. */
+  customer_portal_enabled: boolean;
   public_app_url: string;
 }
 
