@@ -66,7 +66,7 @@ export default function ConfigurationPage() {
       fiscal_year_start_month: settings.fiscal_year_start_month,
       lock_date: settings.lock_date ?? '',
       online_payments_enabled: settings.online_payments_enabled,
-      payment_request_mode: settings.payment_request_mode ?? 'link',
+      payment_request_mode: settings.payment_request_mode === 'prompt' ? 'prompt' : 'link',
       sms_provider: settings.sms_provider,
       email_provider: settings.email_provider,
       payment_provider: settings.payment_provider,

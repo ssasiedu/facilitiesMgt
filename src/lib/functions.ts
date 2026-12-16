@@ -10,7 +10,7 @@ import { supabase } from './supabaseClient';
  */
 export async function callFunction<T>(
   name: string,
-  init: { method?: 'POST'; body?: unknown } = {},
+  init: { method?: 'POST'; body?: Record<string, unknown> } = {},
 ): Promise<T> {
   const { data, error } = await supabase.functions.invoke(name, { body: init.body });
   if (!error) return data as T;
