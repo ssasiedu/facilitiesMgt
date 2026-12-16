@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Download, Smile, Star } from 'lucide-react';
+import { Download, Send, Smile, Star } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { check } from '@/lib/rpc';
 import { useServices, useTrucks, toOptions } from '@/lib/lookups';
@@ -19,6 +19,7 @@ import { Spinner } from '@/components/ui/Spinner';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/ErrorState';
 import type { Tables } from '@/types/database';
+import { SurveyResponseModal } from './SurveyResponseModal';
 
 type Response = Tables<'survey_responses'> & {
   customer: { id: string; display_name: string | null } | null;
@@ -37,7 +38,8 @@ export default function SurveyReportsPage() {
   const [range, setRange] = useState(() => presetRange('ytd'));
   const [service, setService] = useState('');
   const [truck, setTruck] = useState('');
-  const [tab, setTab] = useState<'overview' | 'breakdown' | 'comments'>('overview');
+  const [tab, setTab] = useState<'overview' | 'breakdown' | 'comments' | 'responses'>('overview');
+  const [openResponse, setOpenResponse] = useState<string | null>(null);
   const [groupBy, setGroupBy] = useState<GroupKey>('service');
   const { data: services } = useServices(true);
   const { data: trucks } = useTrucks();
@@ -131,7 +133,10 @@ export default function SurveyReportsPage() {
   return (
     <div>
       <PageHeader title="Survey results" subtitle="Satisfaction and NPS, and who the scores belong to"
-        actions={<Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={exportExcel}>Excel</Button>} />
+        actions={<>
+          <Link to="/surveys/send"><Button variant="secondary" size="sm" icon={<Send className="h-4 w-4" />}>Send to a group</Button></Link>
+          <Button variant="secondary" size="sm" icon={<Download className="h-4 w-4" />} onClick={exportExcel}>Excel</Button>
+        </>} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <DateRange from={range.from} to={range.to} preset={preset} onPreset={setPreset} onChange={(from, to) => setRange({ from, to })} />
@@ -167,6 +172,7 @@ export default function SurveyReportsPage() {
             { value: 'overview', label: 'Over time' },
             { value: 'breakdown', label: 'Breakdown', count: grouped.length },
             { value: 'comments', label: 'Comments', count: comments.length },
+            { value: 'responses', label: 'Every answer', count: data.length },
           ]} value={tab} onChange={setTab} />
 
           <div className="mt-4 space-y-4">
@@ -270,6 +276,8 @@ export default function SurveyReportsPage() {
                           {r.job_order ? <Link to={`/jobs/${r.job_order.id}`} className="text-brand-700 hover:underline">{r.job_order.job_no}</Link> : null}
                         </div>
                         <p className="whitespace-pre-wrap text-sm text-stone-800">{r.comments}</p>
+                        <button type="button" onClick={() => setOpenResponse(r.id)}
+                          className="mt-1 text-xs text-brand-700 underline">See every answer</button>
                         {r.driver || r.truck ? (
                           <p className="mt-1 text-xs text-stone-500">
                             {[r.driver?.full_name, r.truck?.registration_no].filter(Boolean).join(' · ')}
@@ -281,7 +289,63 @@ export default function SurveyReportsPage() {
                 </Card>
               ) : <EmptyState title="No written comments yet" />
             ) : null}
+
+            {/* Change 9: the answers as the customer gave them, question by question, printable. */}
+            {tab === 'responses' ? (
+              data.length ? (
+                <Card bodyClassName="p-0">
+                  <table className="min-w-full text-sm">
+                    <thead className="bg-stone-50 text-left text-xs uppercase tracking-wide text-stone-500">
+                      <tr>
+                        <th scope="col" className="px-3 py-2 font-medium">Answered</th>
+                        <th scope="col" className="px-3 py-2 font-medium">Customer</th>
+                        <th scope="col" className="px-3 py-2 font-medium">Service</th>
+                        <th scope="col" className="px-3 py-2 font-medium">Job</th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">Rating</th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">Recommend</th>
+                        <th scope="col" className="px-3 py-2" aria-label="Open" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {data.map((r) => (
+                        <tr key={r.id} className="hover:bg-stone-50">
+                          <td className="whitespace-nowrap px-3 py-2">{formatDate(r.submitted_at)}</td>
+                          <td className="px-3 py-2">
+                            {r.customer
+                              ? <Link to={`/customers/${r.customer.id}`} className="text-brand-700 hover:underline">
+                                  {r.customer.display_name}
+                                </Link>
+                              : '—'}
+                          </td>
+                          <td className="px-3 py-2">{r.service?.name ?? '—'}</td>
+                          <td className="px-3 py-2">
+                            {r.job_order
+                              ? <Link to={`/jobs/${r.job_order.id}`} className="font-mono text-xs text-brand-700 hover:underline">
+                                  {r.job_order.job_no}
+                                </Link>
+                              : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {r.csat !== null ? `${formatNumber(r.csat)} / 5` : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {r.nps_score !== null ? `${r.nps_score} / 10` : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <Button size="sm" variant="secondary" onClick={() => setOpenResponse(r.id)}>
+                              See answers
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </Card>
+              ) : <EmptyState title="No responses in this period" />
+            ) : null}
           </div>
+
+          <SurveyResponseModal responseId={openResponse} onClose={() => setOpenResponse(null)} />
         </>
       )}
     </div>

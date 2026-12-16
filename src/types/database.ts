@@ -4735,6 +4735,20 @@ export type Database = {
       reply_to_ticket: { Args: { p_ticket_id: string; p_body: string; p_internal?: boolean | null; p_notify?: boolean | null; }; Returns: Json };
       set_ticket_status: { Args: { p_ticket_id: string; p_status: string; p_assign_to?: string | null; }; Returns: Json };
       raise_ticket_for_customer: { Args: { p_customer_id: string; p_subject: string; p_body?: string | null; p_category?: string | null; p_via?: string | null; }; Returns: Json };
+      // --- audiences, campaigns, targeted surveys (migration 0041) ---
+      resolve_audience: { Args: { p_filter: Json; }; Returns: Json };
+      preview_audience: { Args: { p_filter: Json; p_marketing?: boolean | null; }; Returns: Json };
+      save_campaign: { Args: { p: Json; }; Returns: string };
+      send_campaign: { Args: { p_campaign_id: string; p_expected_count?: number | null; }; Returns: Json };
+      cancel_campaign: { Args: { p_campaign_id: string; p_reason?: string | null; }; Returns: Json };
+      campaign_results: { Args: { p_campaign_id: string; }; Returns: Json };
+      send_survey_to_audience: { Args: { p_survey_id: string; p_filter: Json; p_expected_count?: number | null; }; Returns: Json };
+      // --- growth, raw survey answers, clearing the pilot data (migration 0042) ---
+      rpt_customer_growth: { Args: { p_from: string; p_to: string; p_zone?: string | null; }; Returns: Json };
+      survey_response_answers: { Args: { p_response_id: string; }; Returns: Json };
+      survey_response_detail: { Args: { p_response_id: string; }; Returns: Json };
+      reset_transaction_data: { Args: { p_confirm: string; }; Returns: Json };
+      reset_preview: { Args: Record<string, never>; Returns: Json };
       save_damage_report: { Args: { p: Json; }; Returns: string };
       submit_damage_report: { Args: { p_damage_report_id: string; }; Returns: string };
       cancel_damage_report: { Args: { p_damage_report_id: string; p_reason: string; }; Returns: Json };

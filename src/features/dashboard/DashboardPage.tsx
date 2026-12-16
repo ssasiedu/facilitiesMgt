@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { AlertTriangle, Download, RefreshCw } from 'lucide-react';
 import { rpc } from '@/lib/rpc';
 import { useRealtimeInvalidate } from '@/lib/realtime';
@@ -46,6 +46,21 @@ export default function DashboardPage() {
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['dashboard', args],
     queryFn: () => rpc<DashboardData>('get_dashboard', args),
+    staleTime: 60_000,
+  });
+
+  /* Change 15: how many customers were won each month. A separate query rather than another branch
+     inside get_dashboard, which is already long - and it covers the last twelve months whatever
+     period is selected above, because an acquisition trend over three weeks says nothing. */
+  const growth = useQuery({
+    queryKey: ['customer-growth', range.to, zone],
+    queryFn: () => rpc<{ month_start: string; label: string; new_customers: number; running_total: number }[]>(
+      'rpt_customer_growth', {
+        p_from: new Date(new Date(range.to).getFullYear(), new Date(range.to).getMonth() - 11, 1)
+          .toISOString().slice(0, 10),
+        p_to: range.to,
+        p_zone: zone || undefined,
+      }),
     staleTime: 60_000,
   });
 
@@ -192,6 +207,37 @@ export default function DashboardPage() {
                 <Area type="monotone" dataKey="expenses" name="Expenses" stroke={PALETTE[3]} fill={PALETTE[3]} fillOpacity={0.14} />
               </AreaChart>
             </ResponsiveContainer>
+          </div>
+        </Card>
+
+        <Card title="New customers, last 12 months"
+          actions={growth.data?.length
+            ? <span className="text-xs text-stone-500">
+                {growth.data.reduce((t, r) => t + r.new_customers, 0)} in the year ·{' '}
+                {growth.data[growth.data.length - 1]?.running_total ?? 0} on the books
+              </span>
+            : null}>
+          <div className="h-72">
+            {growth.data?.length ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={growth.data}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" />
+                  <XAxis dataKey="label" fontSize={11} />
+                  <YAxis yAxisId="left" fontSize={11} allowDecimals={false} />
+                  <YAxis yAxisId="right" orientation="right" fontSize={11} allowDecimals={false} />
+                  <Tooltip />
+                  <Legend />
+                  <Bar yAxisId="left" dataKey="new_customers" name="Registered that month"
+                    fill={PALETTE[1]} radius={[3, 3, 0, 0]} />
+                  <Line yAxisId="right" type="monotone" dataKey="running_total" name="Total on the books"
+                    stroke={PALETTE[0]} strokeWidth={2} dot={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            ) : (
+              <p className="pt-10 text-center text-sm text-stone-500">
+                {growth.isPending ? 'Working it out…' : 'No customers registered yet.'}
+              </p>
+            )}
           </div>
         </Card>
 

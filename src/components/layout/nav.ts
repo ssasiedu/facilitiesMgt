@@ -1,7 +1,7 @@
 import { BarChart3, BookOpen, Boxes, Briefcase, Building2, CalendarDays, CalendarRange, ClipboardCheck, ClipboardList, Cog, Contact, Database, FileSpreadsheet,
   FileText, Fuel, Gauge, Landmark, LayoutDashboard, ListChecks, Map, MessageSquare, Package, Receipt, ScrollText, Settings2, ShieldCheck, Sparkles, Tag, Target,
   Truck, Users, UserSquare2, Wallet, Wrench, ListTodo, Percent, Smile, Flag, Calculator, AlertTriangle,
-  ShoppingCart, Warehouse, type LucideIcon } from 'lucide-react';
+  ShoppingCart, Warehouse, Megaphone, type LucideIcon } from 'lucide-react';
 import { canView, hasAny, type Role } from '@/lib/permissions';
 
 export interface NavItem { to: string; label: string; icon: LucideIcon; show: (r: Role[]) => boolean }
@@ -30,6 +30,7 @@ export const NAV: NavGroup[] = [
   { label: 'Sales', items: [
     { to: '/customers', label: 'Customers', icon: Contact, show: (r) => canView(r, 'customers') },
     { to: '/support', label: 'Customer messages', icon: MessageSquare, show: (r) => canView(r, 'customers') },
+    { to: '/campaigns', label: 'Campaigns', icon: Megaphone, show: (r) => canView(r, 'customers') },
     { to: '/leads', label: 'Leads', icon: Target, show: (r) => canView(r, 'leads') },
     { to: '/estimates', label: 'Estimates', icon: Calculator, show: (r) => canView(r, 'estimates') },
     { to: '/quotations', label: 'Quotations', icon: FileText, show: (r) => canView(r, 'estimates') },

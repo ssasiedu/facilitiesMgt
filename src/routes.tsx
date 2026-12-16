@@ -31,6 +31,8 @@ const EstimatesPage = L(() => import('./features/estimates/EstimatesPage'));
 const EstimateBuilderPage = L(() => import('./features/estimates/EstimateBuilderPage'));
 const QuotationsPage = L(() => import('./features/estimates/QuotationsPage'));
 const ApprovalsPage = L(() => import('./features/approvals/ApprovalsPage'));
+const CampaignsPage = L(() => import('./features/campaigns/CampaignsPage'));
+const SendSurveyPage = L(() => import('./features/surveys/SendSurveyPage'));
 const SupportTicketsPage = L(() => import('./features/support/SupportTicketsPage'));
 const SupportTicketPage = L(() => import('./features/support/SupportTicketPage'));
 const RequisitionsPage = L(() => import('./features/requisitions/RequisitionsPage'));
@@ -145,6 +147,7 @@ export const router = createBrowserRouter([
       { path: 'estimates/templates', element: gate(SALES, <EstimateTemplatesPage />) },
       { path: 'estimates/:id', element: gate(SALES, <EstimateBuilderPage />) },
       { path: 'approvals', element: <ApprovalsPage /> },
+      { path: 'campaigns', element: gate(['manager', 'ops_officer', 'sales_exec', 'accountant', 'executive'], <CampaignsPage />) },
       { path: 'support', element: gate(CUST, <SupportTicketsPage />) },
       { path: 'support/:id', element: gate(CUST, <SupportTicketPage />) },
       { path: 'requisitions', element: gate(REQS, <RequisitionsPage />) },
@@ -204,6 +207,7 @@ export const router = createBrowserRouter([
       { path: 'finance/posting-rules', element: gate(FINANCE, <PostingRulesPage />) },
       { path: 'surveys', element: gate(['manager'], <SurveysPage />) },
       { path: 'surveys/reports', element: gate(['manager', 'ops_officer', 'sales_exec', 'executive'], <SurveyReportsPage />) },
+      { path: 'surveys/send', element: gate(['manager', 'ops_officer', 'sales_exec'], <SendSurveyPage />) },
       { path: 'followups', element: gate(MGMT, <FollowUpsPage />) },
       { path: 'zonal/my-tasks', element: gate(['zonal_officer', 'manager'], <MyTasksPage />) },
       { path: 'zonal/plans/new', element: gate(['zonal_officer', 'manager'], <PlanFormPage />) },

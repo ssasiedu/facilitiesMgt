@@ -2087,4 +2087,373 @@ begin
   raise notice 'PASS the nightly job runs end to end, including the restock reminder and the portal clean-up';
 end $$;
 
+-- ---------- 30. Audiences, campaigns and who is deliberately left out ----------
+/* The whole point of this module is who does NOT get the message. These checks are mostly about
+   the exclusions, because that is where a bulk send does damage. */
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare
+  v_a uuid := (select v from pg_temp.t where k = 'cust');
+  v_b uuid := (select v from pg_temp.t where k = 'cust2');
+  v_co uuid := (select v from pg_temp.t where k = 'companyA');
+  v_prev jsonb; v_n int;
+begin
+  -- a known starting point: one opted out of texts, one with no marketing consent, one blacklisted
+  update public.customers set sms_opt_in = true, marketing_consent = true where id = v_a;
+  update public.customers set sms_opt_in = false, marketing_consent = true where id = v_b;
+  update public.customers set sms_opt_in = true, marketing_consent = false where id = v_co;
+
+  -- an empty filter is every reachable customer, and the blacklisted one is never in it
+  update public.customers set status = 'blacklisted' where id = (select v from pg_temp.t where k = 'companyB');
+  assert not exists (select 1 from public.resolve_audience('{}'::jsonb)
+                     where customer_id = (select v from pg_temp.t where k = 'companyB')),
+    'a blacklisted customer was in the audience';
+  update public.customers set status = 'active' where id = (select v from pg_temp.t where k = 'companyB');
+
+  -- filters narrow it
+  select count(*) into v_n from public.resolve_audience(jsonb_build_object('customer_type', 'company'));
+  assert v_n >= 2, format('expected the companies, got %s', v_n);
+  assert not exists (select 1 from public.resolve_audience(jsonb_build_object('customer_type', 'company'))
+                     where customer_id = v_a),
+    'an individual came back from a company-only filter';
+
+  select count(*) into v_n from public.resolve_audience(
+    jsonb_build_object('customer_ids', jsonb_build_array(v_a::text, v_b::text)));
+  assert v_n = 2, format('an explicit list of two returned %s', v_n);
+
+  -- the preview tells the truth about who will actually be reached
+  v_prev := public.preview_audience(jsonb_build_object(
+    'customer_ids', jsonb_build_array(v_a::text, v_b::text, v_co::text)), true);
+  assert (v_prev ->> 'matched')::int = 3, format('matched %s', v_prev ->> 'matched');
+  -- of the three: one is opted out of texts, one has no marketing consent, so one is left
+  assert (v_prev ->> 'sms_reachable')::int = 1,
+    format('expected one reachable by text for a marketing send, got %s', v_prev ->> 'sms_reachable');
+  assert (v_prev ->> 'opted_out_of_sms')::int = 1, 'the opt-out was not counted';
+  assert (v_prev ->> 'no_marketing_consent')::int = 1, 'the missing consent was not counted';
+
+  -- the same audience as a service notice reaches two: consent is only needed for marketing
+  v_prev := public.preview_audience(jsonb_build_object(
+    'customer_ids', jsonb_build_array(v_a::text, v_b::text, v_co::text)), false);
+  assert (v_prev ->> 'sms_reachable')::int = 2,
+    format('expected two reachable for a service notice, got %s', v_prev ->> 'sms_reachable');
+
+  raise notice 'PASS an audience always drops the blacklisted, and the preview says plainly how many will be left out and why';
+end $$;
+
+do $$
+declare
+  v_a uuid := (select v from pg_temp.t where k = 'cust');
+  v_b uuid := (select v from pg_temp.t where k = 'cust2');
+  v_co uuid := (select v from pg_temp.t where k = 'companyA');
+  v_c uuid; v_res jsonb; v_body text;
+begin
+  v_c := public.save_campaign(jsonb_build_object(
+    'name', 'December price notice',
+    'channel', 'sms',
+    'is_marketing', true,
+    'body', 'Dear {customer_name}, our rates change in January. {company_name}',
+    'audience', jsonb_build_object('customer_ids',
+      jsonb_build_array(v_a::text, v_b::text, v_co::text))));
+  insert into pg_temp.t values ('campaign1', v_c);
+  assert (select campaign_no from public.campaigns where id = v_c) like 'CMP-%',
+    'the campaign got no number';
+
+  -- the count the screen showed has to still be true, or the send is refused
+  begin
+    perform public.send_campaign(v_c, 99);
+    assert false, 'a campaign went out against a stale count';
+  exception when others then
+    assert sqlerrm like '%audience has changed%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  v_res := public.send_campaign(v_c, 3);
+  assert (v_res ->> 'matched')::int = 3, format('matched %s', v_res ->> 'matched');
+  assert (v_res ->> 'queued')::int = 1, format('queued %s, expected 1', v_res ->> 'queued');
+  assert (v_res ->> 'skipped')::int = 2, format('skipped %s, expected 2', v_res ->> 'skipped');
+
+  -- only the one who agreed to marketing and accepts texts was actually queued
+  assert exists (select 1 from public.campaign_recipients
+                 where campaign_id = v_c and customer_id = v_a and notification_id is not null),
+    'the customer who agreed was not sent the campaign';
+  assert (select skipped_reason from public.campaign_recipients
+          where campaign_id = v_c and customer_id = v_b) = 'asked not to be texted',
+    'the opt-out was not recorded as the reason';
+  assert (select skipped_reason from public.campaign_recipients
+          where campaign_id = v_c and customer_id = v_co) = 'has not agreed to marketing',
+    'the missing consent was not recorded as the reason';
+
+  -- the message went out with the customer's own name filled in
+  select n.body into v_body from public.campaign_recipients cr
+  join public.notifications n on n.id = cr.notification_id
+  where cr.campaign_id = v_c and cr.customer_id = v_a;
+  assert v_body like 'Dear %' and v_body not like '%{customer_name}%',
+    format('the message was not filled in: %s', v_body);
+  assert (select is_marketing from public.notifications n
+          join public.campaign_recipients cr on cr.notification_id = n.id
+          where cr.campaign_id = v_c limit 1),
+    'a marketing campaign was not marked as marketing on the message';
+
+  -- it cannot be sent twice
+  begin
+    perform public.send_campaign(v_c, null);
+    assert false, 'the same campaign was sent twice';
+  exception when others then
+    assert sqlerrm like '%already sent%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- nor edited afterwards, because the log is the record of what customers were told
+  begin
+    update public.campaigns set body = 'Something else entirely' where id = v_c;
+    assert false, 'a sent campaign was reworded';
+  exception when others then
+    assert sqlerrm like '%already gone out%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- and the results are read from the messages themselves
+  v_res := public.campaign_results(v_c);
+  assert (v_res ->> 'queued')::int + (v_res ->> 'sent')::int = 1,
+    format('results say %s queued and %s sent', v_res ->> 'queued', v_res ->> 'sent');
+  assert (v_res ->> 'skipped')::int = 2, 'the results lost the skipped recipients';
+
+  raise notice 'PASS a campaign reaches only those who agreed, records why each person was left out, and cannot be sent or reworded twice';
+end $$;
+
+do $$
+declare v_c uuid; v_res jsonb;
+begin
+  -- an empty audience is a mistake, not a send
+  v_c := public.save_campaign(jsonb_build_object(
+    'name', 'Nobody at all', 'channel', 'sms', 'body', 'Hello',
+    'audience', jsonb_build_object('customer_ids', jsonb_build_array(gen_random_uuid()::text))));
+  begin
+    perform public.send_campaign(v_c, null);
+    assert false, 'a campaign to nobody was sent';
+  exception when others then
+    assert sqlerrm like '%Nobody matches%', format('wrong refusal: %s', sqlerrm);
+  end;
+end $$;
+select pg_temp.logout();
+
+-- a sales executive can draft but not send: it costs money and cannot be recalled
+select pg_temp.login('t.sales1@test.local');
+do $$
+declare v_c uuid;
+begin
+  v_c := public.save_campaign(jsonb_build_object(
+    'name', 'Sales draft', 'channel', 'sms', 'body', 'Hello {customer_name}',
+    'audience', '{}'::jsonb));
+  assert v_c is not null, 'a sales executive could not draft a campaign';
+  begin
+    perform public.send_campaign(v_c, null);
+    assert false, 'a sales executive sent a campaign';
+  exception when others then
+    assert sqlerrm like '%Permission denied%' or sqlerrm like '%permission%',
+      format('wrong refusal: %s', sqlerrm);
+  end;
+  raise notice 'PASS a sales executive can write a campaign but only a manager can send it';
+end $$;
+select pg_temp.logout();
+
+-- ---------- 31. Sending a survey to a chosen group ----------
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare
+  v_a uuid := (select v from pg_temp.t where k = 'cust');
+  v_b uuid := (select v from pg_temp.t where k = 'cust2');
+  v_survey uuid; v_res jsonb; v_before int; v_token text; v_title text;
+begin
+  select id into v_survey from public.surveys where active and archived_at is null limit 1;
+  assert v_survey is not null, 'there is no active survey to send';
+
+  select count(*) into v_before from public.survey_invitations where customer_id = v_a;
+
+  -- cust2 has opted out of texts, so is skipped even though a survey is not marketing
+  v_res := public.send_survey_to_audience(v_survey,
+    jsonb_build_object('customer_ids', jsonb_build_array(v_a::text, v_b::text)), 2);
+  assert (v_res ->> 'sent')::int = 1, format('sent %s, expected 1', v_res ->> 'sent');
+  assert (v_res ->> 'skipped')::int = 1, format('skipped %s, expected 1', v_res ->> 'skipped');
+
+  assert (select count(*) from public.survey_invitations where customer_id = v_a) = v_before + 1,
+    'the invitation was not created';
+
+  -- the text carries a working link and the survey'\''s own name, not a placeholder
+  select n.body into v_token from public.notifications n
+  where n.event_code = 'survey_invite' and n.customer_id = v_a
+  order by n.created_at desc limit 1;
+  assert v_token like '%/p/survey/%', format('the invitation carries no link: %s', v_token);
+  assert v_token not like '%{survey_link}%' and v_token not like '%{customer_name}%',
+    format('the invitation was not filled in: %s', v_token);
+
+  -- asking the same person again while their invitation is still live does not send a second link
+  v_res := public.send_survey_to_audience(v_survey,
+    jsonb_build_object('customer_ids', jsonb_build_array(v_a::text)), 1);
+  assert (v_res ->> 'sent')::int = 0 and (v_res ->> 'skipped')::int = 1,
+    format('a second link went out: %s', v_res::text);
+
+  raise notice 'PASS a survey can be sent to a chosen group, skipping opt-outs and anyone already asked';
+end $$;
+select pg_temp.logout();
+
+-- ---------- 32. The portal lists the surveys a customer has been sent ----------
+/* portal_surveys reads the surveys table, and nothing had exercised it against a real invitation.
+   That is exactly where a wrong column name hides. */
+do $$
+declare v_tok text := repeat('a', 64); v_list jsonb;
+begin
+  v_list := public.portal_surveys(v_tok);
+  assert jsonb_array_length(v_list) >= 1,
+    format('the portal shows no surveys though one was just sent: %s', v_list::text);
+  assert (v_list -> 0 ->> 'survey_title') is not null, 'the survey came back with no name';
+  assert (v_list -> 0 ->> 'token') is not null, 'the survey came back with no link token';
+
+  raise notice 'PASS the portal lists a survey the customer has actually been invited to';
+end $$;
+
+-- ---------- 33. Customer growth, and the raw answers behind a response ----------
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare v_n int; v_first int; v_last int; v_rows int;
+begin
+  -- the trend covers every month in the window, including ones where nobody signed up
+  select count(*) into v_rows from public.rpt_customer_growth(
+    (date_trunc('month', current_date) - interval '5 months')::date, current_date);
+  assert v_rows = 6, format('expected six months of trend, got %s', v_rows);
+
+  -- the running total only ever goes up, which is what makes it a growth line
+  assert not exists (
+    select 1 from (
+      select running_total, lag(running_total) over (order by month_start) as prev
+      from public.rpt_customer_growth((current_date - interval '1 year')::date, current_date)) q
+    where prev is not null and running_total < prev),
+  'the running total went down';
+
+  -- and the last month's total is every customer registered up to now
+  select running_total into v_last from public.rpt_customer_growth(
+    (date_trunc('month', current_date) - interval '5 months')::date, current_date)
+  order by month_start desc limit 1;
+  select count(*) into v_n from public.customers
+  where archived_at is null and registered_on <= current_date;
+  assert v_last = v_n, format('the trend ends at %s customers but there are %s', v_last, v_n);
+
+  raise notice 'PASS the customer growth trend covers every month and its running total matches the customer list';
+end $$;
+select pg_temp.logout();
+
+select pg_temp.login('t.manager1@test.local');
+do $$
+declare
+  v_resp uuid; v_qs int; v_answered int; v_detail jsonb;
+begin
+  select id into v_resp from public.survey_responses order by submitted_at desc limit 1;
+  assert v_resp is not null, 'there is no survey response to read';
+
+  -- every question on the survey comes back, answered or not
+  select count(*) into v_qs from public.survey_response_answers(v_resp);
+  assert v_qs = (select count(*) from public.survey_questions q
+                 join public.survey_responses r on r.survey_id = q.survey_id
+                 where r.id = v_resp),
+    'the raw answers left some questions out';
+
+  select count(*) into v_answered from public.survey_response_answers(v_resp)
+  where answer_text is not null;
+  assert v_answered > 0, 'no answer came back with anything in it';
+
+  -- a star answer reads as words, not as a bare number nobody can interpret
+  assert not exists (
+    select 1 from public.survey_response_answers(v_resp)
+    where question_type = 'star' and rating is not null and answer_text not like '% out of 5'),
+    'a star rating was not spelled out';
+
+  -- and the printable version carries the customer and the scores alongside the answers
+  v_detail := public.survey_response_detail(v_resp);
+  assert v_detail ->> 'customer_name' is not null, 'the printable response does not say who it is from';
+  assert v_detail ->> 'survey_name' is not null, 'the printable response does not name the survey';
+  assert jsonb_array_length(v_detail -> 'answers') = v_qs,
+    'the printable response lost some questions';
+
+  raise notice 'PASS a survey response can be read back question by question, including the ones left blank';
+end $$;
+select pg_temp.logout();
+
+-- ---------- 34. Clearing the pilot data ----------
+/* This runs last on purpose: it empties most of the database. Everything above has already been
+   checked by the time it fires, and the whole file is rolled back afterwards. */
+select pg_temp.login('t.manager1@test.local');
+do $$
+begin
+  -- a manager cannot do this, however sure they are
+  begin
+    perform public.reset_transaction_data('DELETE ALL DATA');
+    assert false, 'a manager cleared the whole database';
+  exception when others then
+    assert sqlerrm like '%Permission denied%' or sqlerrm like '%permission%',
+      format('wrong refusal: %s', sqlerrm);
+  end;
+end $$;
+select pg_temp.logout();
+
+do $$
+declare v_res jsonb; v_prev jsonb; v_cust int; v_users int; v_accounts int; v_services int;
+begin
+  -- the owner stands in for a Super Admin here: require_role lets a server-side caller through
+  v_prev := public.reset_preview();
+  assert (v_prev ->> 'customers')::int > 0, 'there was no pilot data to clear';
+  assert (v_prev ->> 'users_kept')::int > 0, 'the preview does not say what is kept';
+
+  -- the phrase has to be exact: no stray click, no close-enough
+  begin
+    perform public.reset_transaction_data('delete all data');
+    assert false, 'a lowercase phrase cleared the database';
+  exception when others then
+    assert sqlerrm like '%type DELETE ALL DATA%', format('wrong refusal: %s', sqlerrm);
+  end;
+  begin
+    perform public.reset_transaction_data('yes');
+    assert false, 'a vague confirmation cleared the database';
+  exception when others then
+    assert sqlerrm like '%type DELETE ALL DATA%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  select count(*) into v_users from public.profiles;
+  select count(*) into v_accounts from public.accounts;
+  select count(*) into v_services from public.services;
+
+  v_res := public.reset_transaction_data('DELETE ALL DATA');
+  assert (v_res ->> 'cleared_rows')::int > 0, 'nothing was cleared';
+
+  -- the data is gone
+  select count(*) into v_cust from public.customers;
+  assert v_cust = 0, format('%s customers survived', v_cust);
+  assert (select count(*) from public.invoices) = 0, 'invoices survived';
+  assert (select count(*) from public.journal_entries) = 0, 'journals survived';
+  assert (select count(*) from public.payments) = 0, 'payments survived';
+  assert (select count(*) from public.job_orders) = 0, 'job orders survived';
+  assert (select count(*) from public.stock_movements) = 0, 'stock movements survived';
+  assert (select count(*) from public.support_tickets) = 0, 'support tickets survived';
+  assert (select count(*) from public.campaigns) = 0, 'campaigns survived';
+  assert (select count(*) from public.notifications) = 0, 'queued messages survived';
+
+  -- and the setup is not
+  assert (select count(*) from public.profiles) = v_users, 'the logins were cleared';
+  assert (select count(*) from public.accounts) = v_accounts, 'the chart of accounts was cleared';
+  assert (select count(*) from public.services) = v_services, 'the service catalogue was cleared';
+  assert (select count(*) from public.company_settings) = 1, 'the company settings were cleared';
+  assert (select count(*) from public.tax_rates) > 0, 'the tax rates were cleared';
+  assert (select count(*) from public.notification_templates) > 0, 'the message templates were cleared';
+  assert (select count(*) from public.roles) > 0, 'the roles were cleared';
+
+  -- numbering starts again, so the first real invoice is not INV-2026-00187
+  assert (select coalesce(max(last_value), 0) from public.document_sequences) = 0,
+    'document numbering did not go back to zero';
+  assert public.next_doc_no('invoice', current_date) like '%-00001',
+    format('the next invoice number is %s', public.next_doc_no('invoice', current_date));
+
+  -- and the system still works afterwards: a customer can be created on the empty database
+  insert into public.customers (customer_type, first_name, last_name, phone)
+  values ('individual', 'First', 'Real', '0244777888');
+  assert (select count(*) from public.customers) = 1, 'the cleared system will not take new data';
+
+  raise notice 'PASS clearing the system empties the pilot data, keeps the setup, restarts numbering, and still works afterwards';
+end $$;
+
 rollback;

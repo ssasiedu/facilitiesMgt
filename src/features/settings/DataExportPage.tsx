@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
+import { ResetDataCard } from './ResetDataCard';
 import { SettingsTabs } from './SettingsTabs';
 
 interface Group { key: string; label: string; note: string; tables: string[] }
@@ -47,6 +48,8 @@ async function fetchAll(table: string): Promise<Record<string, unknown>[]> {
 /** Taking your data out of the system: whole groups as Excel, or one table as CSV (spec 4.14). */
 export default function DataExportPage() {
   const [picked, setPicked] = useState<string[]>(GROUPS.map((g) => g.key));
+  // the Start afresh button below only turns on once a full backup has been taken in this sitting
+  const [backedUp, setBackedUp] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [progress, setProgress] = useState('');
 
@@ -69,6 +72,7 @@ export default function DataExportPage() {
       if (!total) { toast.error('Those tables are empty'); return; }
       exportWorkbook(sheets.filter((s) => s.rows.length), filename);
       toast.success(`Exported ${total.toLocaleString()} rows across ${sheets.filter((s) => s.rows.length).length} sheets`);
+      if (groups.length === GROUPS.length) setBackedUp(true);
     } catch (e) {
       toast.error(friendlyError(e));
     } finally { setBusy(null); setProgress(''); }
@@ -143,6 +147,8 @@ export default function DataExportPage() {
         </Button>
         {busy ? <span className="text-sm text-stone-600">Reading {progress || busy}…</span> : null}
       </div>
+
+      <ResetDataCard exported={backedUp} />
 
       <Card className="mt-4" title={<span className="flex items-center gap-2"><Download className="h-4 w-4" />Other ways to get your data</span>}>
         <ul className="space-y-2 text-sm text-stone-600">

@@ -390,7 +390,7 @@ declare v_customer uuid := public.portal_session_customer(p_token_hash);
 begin
   return coalesce((
     select jsonb_agg(jsonb_build_object(
-      'token', si.token, 'survey_title', s.title, 'sent_at', si.sent_at,
+      'token', si.token, 'survey_title', s.name, 'sent_at', si.sent_at,
       'expires_at', si.expires_at, 'status', si.status,
       'job_no', j.job_no, 'invoice_no', i.invoice_no)
       order by si.sent_at desc)
