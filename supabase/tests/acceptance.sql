@@ -2375,6 +2375,43 @@ begin
 end $$;
 select pg_temp.logout();
 
+-- ---------- 33b. A store keeper can read the names of what they are handing over ----------
+/* The waybill once showed quantities and values against blank item names: the store keeper could
+   read goods_issue_lines but not cost_items, and an embedded read that row level security blocks
+   comes back empty rather than refused. These check the reference tables their screens join to. */
+select pg_temp.login('t.store1@test.local');
+do $$
+declare v_named int; v_total int;
+begin
+  select count(*), count(ci.name) into v_total, v_named
+  from public.goods_issue_lines gil
+  left join public.cost_items ci on ci.id = gil.cost_item_id;
+  assert v_total > 0, 'there are no waybill lines to check';
+  assert v_named = v_total,
+    format('%s of %s waybill lines came back with no item name', v_total - v_named, v_total);
+
+  -- the rest of what their screens show
+  assert (select count(*) from public.suppliers) > 0, 'a store keeper cannot see suppliers';
+  assert (select count(*) from public.contracts) > 0, 'a store keeper cannot see contracts';
+  assert (select count(*) from public.cost_items) > 0, 'a store keeper cannot see the catalogue';
+
+  raise notice 'PASS a store keeper can read the item, supplier and contract names their own screens show';
+end $$;
+do $$
+begin
+  -- reading is all they gained: the catalogue is still not theirs to change
+  begin
+    update public.cost_items set unit_cost = 1 where code = 'CON-DET';
+    if found then
+      assert false, 'a store keeper changed a price in the catalogue';
+    end if;
+  exception when insufficient_privilege then
+    null;
+  end;
+  raise notice 'PASS the store keeper gained reading only, not the right to change the catalogue';
+end $$;
+select pg_temp.logout();
+
 -- ---------- 34. Clearing the pilot data ----------
 /* This runs last on purpose: it empties most of the database. Everything above has already been
    checked by the time it fires, and the whole file is rolled back afterwards. */
