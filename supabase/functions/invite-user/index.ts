@@ -7,7 +7,17 @@ import { errorResponse, json, preflight } from "../_shared/cors.ts";
 import { getCaller, hasRole } from "../_shared/auth.ts";
 import { normalizePhone } from "../_shared/render.ts";
 
-const ROLES = ["super_admin", "manager", "ops_officer", "sales_exec", "zonal_officer", "accountant", "fleet_manager", "driver", "executive"];
+/* The roles table is the only list of roles there is.
+
+   This used to be a hardcoded array here, which went stale the moment a migration added a role:
+   store_keeper existed in the database, showed up in the app, and was then rejected by this
+   function as unknown. Reading the table means a role added by a migration works everywhere the
+   day it is added, with nothing to remember to update. */
+async function validRoles(): Promise<string[]> {
+  const { data, error } = await adminClient().from("roles").select("code");
+  if (error) throw new Error(`Could not read the list of roles: ${error.message}`);
+  return (data ?? []).map((r) => r.code as string);
+}
 
 /* Characters a person can read aloud over a phone without ambiguity: no O/0, l/1/I, or symbols
    that differ between keyboard layouts. Twelve of these is about 62 bits, which is ample for a
@@ -25,8 +35,11 @@ function generatePassword(length = 12): string {
 async function setRolesAndZones(profileId: string, roles: string[] | undefined, zoneIds: string[] | undefined) {
   const admin = adminClient();
   if (roles) {
-    const bad = roles.filter((r) => !ROLES.includes(r));
-    if (bad.length) throw new Error(`Unknown role(s): ${bad.join(", ")}`);
+    const known = await validRoles();
+    const bad = roles.filter((r) => !known.includes(r));
+    if (bad.length) {
+      throw new Error(`Unknown role(s): ${bad.join(", ")}. The roles on this system are: ${known.join(", ")}.`);
+    }
     await admin.from("user_roles").delete().eq("profile_id", profileId);
     if (roles.length) {
       const { error } = await admin.from("user_roles").insert(roles.map((r) => ({ profile_id: profileId, role_code: r })));
