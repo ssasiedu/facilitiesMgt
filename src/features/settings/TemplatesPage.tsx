@@ -4,6 +4,7 @@ import { Mail, MessageSquare, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import { check, friendlyError, rpc } from '@/lib/rpc';
+import { callFunction } from '@/lib/functions';
 import { useSettings } from '@/lib/settings';
 import { humanize } from '@/lib/format';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -72,6 +73,8 @@ export default function TemplatesPage() {
   const [testOpen, setTestOpen] = useState(false);
   const [emailTestOpen, setEmailTestOpen] = useState(false);
   const [emailTest, setEmailTest] = useState({ email: '', message: '' });
+  const [emailTestResult, setEmailTestResult] = useState<
+    { status: string; error: string | null; provider: string | null } | null>(null);
   const [test, setTest] = useState({ phone: '', message: '' });
 
   const { data = [], isLoading } = useQuery({
@@ -114,14 +117,36 @@ export default function TemplatesPage() {
     onError: (e) => toast.error(friendlyError(e)),
   });
 
-  /* Email had no test, which left a delivery failure with nowhere to look. This goes through the
-     ordinary queue, so the provider's own refusal lands in Notifications beside everything else. */
+  /* The test queues a message, then pushes the outbox straight away and reads that row back, so the
+     answer appears here rather than a minute later on another screen.
+
+     Queue-and-go was close to useless for diagnosis: "queued" tells you only that the row was
+     written, which was never the thing in doubt. What is in doubt is what the provider says, and
+     that sentence - an unverified sending domain, a key for the wrong account - is the whole
+     content of the answer. */
   const sendEmailTest = useMutation({
-    mutationFn: () => rpc<string>('send_test_email', { p_email: emailTest.email, p_message: emailTest.message }),
-    onSuccess: () => {
-      toast.success('Test queued — check Notifications in a minute for the result');
-      setEmailTestOpen(false);
-      setEmailTest({ email: '', message: '' });
+    mutationFn: async () => {
+      const id = await rpc<string>('send_test_email', { p_email: emailTest.email, p_message: emailTest.message });
+      // a Super Admin may flush the outbox; the worker is the only thing that talks to the provider
+      await callFunction('send-notification', { body: {} });
+      return check(await supabase.from('notifications')
+        .select('status, error, provider, sent_at, recipient_email')
+        .eq('id', id).single()) as {
+          status: string; error: string | null; provider: string | null;
+          sent_at: string | null; recipient_email: string | null;
+        };
+    },
+    onSuccess: (row) => {
+      setEmailTestResult(row);
+      if (row.status === 'sent') {
+        toast.success(`Accepted by ${row.provider ?? 'the provider'} for ${row.recipient_email}`);
+        setEmailTestOpen(false);
+        setEmailTest({ email: '', message: '' });
+      } else if (row.status === 'failed') {
+        toast.error('The provider refused it — the reason is on screen');
+      } else {
+        toast.message('Still queued. The sender may not be running; check the function logs.');
+      }
     },
     onError: (e) => toast.error(friendlyError(e)),
   });
@@ -257,17 +282,32 @@ export default function TemplatesPage() {
 
       <Modal open={emailTestOpen} onClose={() => setEmailTestOpen(false)} title="Send a test email" size="sm"
         footer={<><Button variant="secondary" onClick={() => setEmailTestOpen(false)}>Cancel</Button>
-          <Button loading={sendEmailTest.isPending} disabled={!emailTest.email} onClick={() => sendEmailTest.mutate()}>Queue the test</Button></>}>
+          <Button loading={sendEmailTest.isPending} disabled={!emailTest.email} onClick={() => sendEmailTest.mutate()}>Send it now</Button></>}>
         <div className="space-y-4">
           <Input label="Email address" type="email" required value={emailTest.email} placeholder="you@example.com"
-            onChange={(e) => setEmailTest({ ...emailTest, email: e.target.value })} />
+            onChange={(e) => { setEmailTest({ ...emailTest, email: e.target.value }); setEmailTestResult(null); }} />
           <Textarea label="Message" rows={3} value={emailTest.message}
             onChange={(e) => setEmailTest({ ...emailTest, message: e.target.value })}
             hint="Leave it empty to send a short default message" />
+
+          {emailTestResult && emailTestResult.status !== 'sent' ? (
+            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3">
+              <p className="text-sm font-medium text-red-800">
+                {emailTestResult.status === 'failed'
+                  ? `${emailTestResult.provider ?? 'The provider'} refused it`
+                  : 'Still sitting in the queue'}
+              </p>
+              <p className="mt-1 break-words text-sm text-red-900">
+                {emailTestResult.error
+                  ?? 'Nothing tried to send it. The outbox worker may not be deployed, or it answered without touching this message.'}
+              </p>
+            </div>
+          ) : null}
+
           <p className="text-xs text-stone-500">
-            The test is queued like any other email. If it fails, open <strong>Notifications</strong> and read the reason on the
-            failed row — it carries the provider's own words, which is what says whether the key, the sending domain or the
-            address is at fault.
+            This sends straight away and shows what the provider said, in its own words — which is
+            what tells you whether the key, the sending domain or the address is at fault. Every
+            attempt is also kept under <strong>Notifications</strong>.
           </p>
         </div>
       </Modal>
