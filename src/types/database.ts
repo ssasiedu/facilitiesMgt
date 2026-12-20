@@ -4749,6 +4749,9 @@ export type Database = {
       survey_response_detail: { Args: { p_response_id: string; }; Returns: Json };
       reset_transaction_data: { Args: { p_confirm: string; }; Returns: Json };
       reset_preview: { Args: Record<string, never>; Returns: Json };
+      // --- supply plan dates and filling from the estimate (migration 0044) ---
+      contract_supply_plan_rows: { Args: { p_contract_id: string; }; Returns: Json };
+      supply_plan_from_estimate: { Args: { p_contract_id: string; p_restock_days?: number | null; }; Returns: Json };
       save_damage_report: { Args: { p: Json; }; Returns: string };
       submit_damage_report: { Args: { p_damage_report_id: string; }; Returns: string };
       cancel_damage_report: { Args: { p_damage_report_id: string; p_reason: string; }; Returns: Json };

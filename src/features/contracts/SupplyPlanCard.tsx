@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ClipboardList, Plus, Trash2 } from 'lucide-react';
+import { ClipboardList, FileDown, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { check, rpc, useAction } from '@/lib/rpc';
-import { formatDate, formatNumber } from '@/lib/format';
+import { formatDate, formatNumber, isoDate } from '@/lib/format';
 import { useCostItems, toOptions } from '@/lib/lookups';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -15,11 +15,11 @@ import { Spinner } from '@/components/ui/Spinner';
 import { EmptyState } from '@/components/ui/EmptyState';
 
 interface PlanRow {
-  id: string; cost_item_id: string; site_id: string | null;
-  quantity_per_cycle: number; restock_days: number;
-  last_supplied_on: string | null; next_restock_on: string | null; note: string | null; active: boolean;
-  cost_items: { code: string; name: string; unit_of_measure: string } | null;
-  contract_sites: { name: string } | null;
+  plan_id: string; cost_item_id: string; item_code: string; item_name: string; unit: string;
+  site_id: string | null; site_name: string | null;
+  quantity_per_cycle: number; restock_days: number; last_supplied_on: string | null;
+  due_on: string; days_to_go: number; never_supplied: boolean;
+  quantity_on_hand: number; note: string | null; active: boolean;
 }
 
 interface DueRow {
@@ -29,12 +29,13 @@ interface DueRow {
 }
 
 interface EditRow {
-  key: string; cost_item_id: string; site_id: string; quantity_per_cycle: string; restock_days: string; note: string;
+  key: string; cost_item_id: string; site_id: string; quantity_per_cycle: string;
+  restock_days: string; last_supplied_on: string; note: string;
 }
 
 const blankRow = (): EditRow => ({
   key: Math.random().toString(36).slice(2), cost_item_id: '', site_id: '',
-  quantity_per_cycle: '', restock_days: '30', note: '',
+  quantity_per_cycle: '', restock_days: '30', last_supplied_on: '', note: '',
 });
 
 /**
@@ -56,15 +57,12 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<EditRow[]>([blankRow()]);
 
+  /* Read through the function rather than the table: it works out the due date the same way the
+     nightly reminder does, and it does so for a draft contract too - which is exactly when somebody
+     is sitting here filling the plan in. */
   const plan = useQuery({
     queryKey: ['supply-plan', contractId],
-    queryFn: async () => check(await supabase
-      .from('contract_supply_plan')
-      .select('id, cost_item_id, site_id, quantity_per_cycle, restock_days, last_supplied_on, '
-        + 'next_restock_on, note, active, cost_items(code, name, unit_of_measure), contract_sites(name)')
-      .eq('contract_id', contractId)
-      .eq('active', true)
-      .order('created_at')) as unknown as PlanRow[],
+    queryFn: () => rpc<PlanRow[]>('contract_supply_plan_rows', { p_contract_id: contractId }),
   });
 
   const due = useQuery({
@@ -84,9 +82,9 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
   useEffect(() => {
     if (!editing || !plan.data) return;
     const existing = plan.data.map((p) => ({
-      key: p.id, cost_item_id: p.cost_item_id, site_id: p.site_id ?? '',
+      key: p.plan_id, cost_item_id: p.cost_item_id, site_id: p.site_id ?? '',
       quantity_per_cycle: String(p.quantity_per_cycle), restock_days: String(p.restock_days),
-      note: p.note ?? '',
+      last_supplied_on: p.last_supplied_on ?? '', note: p.note ?? '',
     }));
     setRows(existing.length ? [...existing, blankRow()] : [blankRow()]);
   }, [editing, plan.data]);
@@ -100,11 +98,25 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
         site_id: r.site_id || null,
         quantity_per_cycle: r.quantity_per_cycle,
         restock_days: r.restock_days,
+        last_supplied_on: r.last_supplied_on || null,
         note: r.note,
       })),
   }), {
     success: (n) => `${n} ${n === 1 ? 'item' : 'items'} on the supply plan`,
     onSuccess: () => { setEditing(false); void plan.refetch(); void due.refetch(); },
+  });
+
+  /* The consumables were already listed and costed on the estimate this contract came from.
+     Copying them beats retyping a list nobody retypes accurately. */
+  const fromEstimate = useAction(() => rpc<{ added: number; skipped: number; message: string }>(
+    'supply_plan_from_estimate', { p_contract_id: contractId, p_restock_days: 30 }), {
+    success: (r) => r.message,
+    onSuccess: (r) => {
+      void plan.refetch();
+      void due.refetch();
+      // land straight in the editor when there is something new to set intervals on
+      if (r.added > 0) setEditing(true);
+    },
   });
 
   const raise = useAction((daysAhead: number) => rpc<{
@@ -131,6 +143,7 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
               <th scope="col" className="px-3 py-2 font-medium">Item</th>
               <th scope="col" className="w-28 px-3 py-2 text-right font-medium">Quantity</th>
               <th scope="col" className="w-32 px-3 py-2 text-right font-medium">Restock after</th>
+              <th scope="col" className="w-40 px-3 py-2 font-medium">Last supplied</th>
               {sites.data?.length ? <th scope="col" className="w-40 px-3 py-2 font-medium">Site</th> : null}
               <th scope="col" className="px-3 py-2 font-medium">Note</th>
               <th scope="col" className="w-12 px-3 py-2" aria-label="Remove" />
@@ -171,6 +184,18 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
                       }} />
                     <p className="mt-1 text-xs text-stone-500">days</p>
                   </td>
+                  <td className="px-3 py-2">
+                    <Input aria-label={`Last supplied on row ${i + 1}`} type="date" max={isoDate()}
+                      value={r.last_supplied_on}
+                      onChange={(e) => {
+                        const next = [...rows];
+                        next[i] = { ...r, last_supplied_on: e.target.value };
+                        setRows(next);
+                      }} />
+                    <p className="mt-1 text-xs text-stone-500">
+                      {r.last_supplied_on ? 'counts from here' : 'due from contract start'}
+                    </p>
+                  </td>
                   {sites.data?.length ? (
                     <td className="px-3 py-2">
                       <Select aria-label={`Site on row ${i + 1}`} value={r.site_id} placeholder="Any site"
@@ -206,6 +231,9 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
           <Button loading={save.isPending} onClick={() => save.mutate()}>Save the plan</Button>
           <Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>
           <span className="text-xs text-stone-500">
+            Set <strong>Last supplied</strong> to when the site last had the item, and the interval
+            counts from there. Leave it empty only if they have genuinely had none, which falls due
+            from the contract start date. A real delivery moves it on by itself.
             An item you take off the plan stops falling due but keeps its supply history.
           </span>
         </div>
@@ -274,9 +302,19 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
 
       <Card title="Supply plan" actions={
         canEditPlan ? (
-          <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
-            {plan.data?.length ? 'Edit the plan' : 'Set up the plan'}
-          </Button>
+          <>
+            <Button variant="secondary" size="sm" icon={<FileDown className="h-4 w-4" />}
+              loading={fromEstimate.isPending} onClick={() => fromEstimate.mutate()}>
+              Fill from the estimate
+            </Button>
+            {plan.data?.length && status === 'active' ? (
+              <Button size="sm" icon={<ClipboardList className="h-4 w-4" />} loading={raise.isPending}
+                onClick={() => raise.mutate(7)}>Raise a requisition</Button>
+            ) : null}
+            <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>
+              {plan.data?.length ? 'Edit the plan' : 'Set up the plan'}
+            </Button>
+          </>
         ) : null
       } bodyClassName={plan.data?.length ? 'p-0' : undefined}>
         {plan.data?.length ? (
@@ -293,21 +331,36 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
             </thead>
             <tbody className="divide-y divide-stone-100">
               {plan.data.map((p) => (
-                <tr key={p.id}>
+                <tr key={p.plan_id}>
                   <td className="px-3 py-2">
-                    <span className="font-mono text-xs text-stone-500">{p.cost_items?.code}</span>{' '}
-                    {p.cost_items?.name}
-                    {p.contract_sites ? <span className="block text-xs text-stone-500">{p.contract_sites.name}</span> : null}
+                    <span className="font-mono text-xs text-stone-500">{p.item_code}</span>{' '}
+                    {p.item_name}
+                    {p.site_name ? <span className="block text-xs text-stone-500">{p.site_name}</span> : null}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">
-                    {formatNumber(p.quantity_per_cycle)} {p.cost_items?.unit_of_measure}
+                    {formatNumber(p.quantity_per_cycle)} {p.unit}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{p.restock_days} days</td>
                   <td className="whitespace-nowrap px-3 py-2 text-stone-600">
-                    {p.last_supplied_on ? formatDate(p.last_supplied_on) : 'Never'}
+                    {p.last_supplied_on ? formatDate(p.last_supplied_on) : (
+                      <span title="Nothing recorded, so the first delivery falls due on the day the contract starts">
+                        Not recorded
+                      </span>
+                    )}
                   </td>
+                  {/* The date, then why it is that date - a bare "Due now" against a 300 day
+                      interval reads as a fault rather than as "we have never sent them one". */}
                   <td className="whitespace-nowrap px-3 py-2">
-                    {p.next_restock_on ? formatDate(p.next_restock_on) : <span className="text-amber-700">Due now</span>}
+                    {p.days_to_go < 0
+                      ? <Badge tone="red">{formatDate(p.due_on)}</Badge>
+                      : p.days_to_go === 0
+                        ? <Badge tone="amber">Today</Badge>
+                        : <span className="text-stone-700">{formatDate(p.due_on)}</span>}
+                    {p.never_supplied ? (
+                      <span className="block text-xs text-stone-500">
+                        first delivery, from the contract start
+                      </span>
+                    ) : null}
                   </td>
                   <td className="px-3 py-2 text-stone-600">{p.note ?? ''}</td>
                 </tr>
@@ -317,9 +370,14 @@ export function SupplyPlanCard({ contractId, canEditPlan, status }: {
         ) : (
           <EmptyState title="No supply plan yet"
             message="List what this contract gets and how many days each item lasts. The system then works out what is due and turns it into a requisition for you."
-            action={canEditPlan
-              ? <Button onClick={() => setEditing(true)} icon={<Plus className="h-4 w-4" />}>Set up the plan</Button>
-              : undefined} />
+            action={canEditPlan ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button icon={<FileDown className="h-4 w-4" />} loading={fromEstimate.isPending}
+                  onClick={() => fromEstimate.mutate()}>Fill from the estimate</Button>
+                <Button variant="secondary" icon={<Plus className="h-4 w-4" />}
+                  onClick={() => setEditing(true)}>Add them by hand</Button>
+              </div>
+            ) : undefined} />
         )}
       </Card>
     </div>

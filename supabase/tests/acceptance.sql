@@ -2412,6 +2412,122 @@ begin
 end $$;
 select pg_temp.logout();
 
+-- ---------- 33c. The restock interval is actually used, and the estimate fills the plan ----------
+/* Reported: a broom set to restock every 300 days showed as due now. The plan screen read "due"
+   from whether a last-supplied date existed at all, so the interval never came into it. */
+select pg_temp.login('t.ops1@test.local');
+do $$
+declare
+  v_c uuid := (select v from pg_temp.t where k = 'contractA');
+  v_brm uuid := (select v from pg_temp.t where k = 'trl');
+  r record; v_start date; v_res jsonb;
+begin
+  select start_date into v_start from public.contracts where id = v_c;
+
+  -- with nothing supplied, the first delivery is due from the day the contract starts
+  perform public.save_contract_supply_plan(v_c, jsonb_build_array(
+    jsonb_build_object('cost_item_id', v_brm, 'quantity_per_cycle', '1', 'restock_days', '300')));
+  select * into r from public.contract_supply_plan_rows(v_c) where cost_item_id = v_brm;
+  assert r.never_supplied, 'a brand new plan line claims to have been supplied';
+  assert r.due_on = v_start,
+    format('a never-supplied item is due %s, expected the contract start %s', r.due_on, v_start);
+
+  -- say when it was last supplied and the interval is what decides, not the contract start
+  perform public.save_contract_supply_plan(v_c, jsonb_build_array(
+    jsonb_build_object('cost_item_id', v_brm, 'quantity_per_cycle', '1', 'restock_days', '300',
+      'last_supplied_on', (current_date - 10)::text)));
+  select * into r from public.contract_supply_plan_rows(v_c) where cost_item_id = v_brm;
+  assert not r.never_supplied, 'the supply date was not kept';
+  assert r.due_on = current_date + 290,
+    format('300 days from ten days ago should fall on %s, got %s', current_date + 290, r.due_on);
+  assert r.days_to_go = 290, format('days to go is %s', r.days_to_go);
+
+  -- and it is no longer chased
+  assert not exists (select 1 from public.v_contract_restock_due
+                     where contract_id = v_c and cost_item_id = v_brm and days_to_go <= 0),
+    'an item 290 days from due is still being chased';
+
+  -- a date in the future is somebody mistyping, not a plan
+  begin
+    perform public.save_contract_supply_plan(v_c, jsonb_build_array(
+      jsonb_build_object('cost_item_id', v_brm, 'quantity_per_cycle', '1', 'restock_days', '300',
+        'last_supplied_on', (current_date + 5)::text)));
+    assert false, 'a supply date in the future was accepted';
+  exception when others then
+    assert sqlerrm like '%cannot be in the future%', format('wrong refusal: %s', sqlerrm);
+  end;
+
+  -- leaving the key out keeps the date; sending it empty clears it
+  perform public.save_contract_supply_plan(v_c, jsonb_build_array(
+    jsonb_build_object('cost_item_id', v_brm, 'quantity_per_cycle', '2', 'restock_days', '300')));
+  select * into r from public.contract_supply_plan_rows(v_c) where cost_item_id = v_brm;
+  assert not r.never_supplied, 'saving without the date wiped it';
+  assert r.quantity_per_cycle = 2, 'the quantity did not change';
+
+  raise notice 'PASS the restock interval decides when an item is next due, counted from the day it was last supplied';
+end $$;
+
+do $$
+declare
+  v_c uuid;
+  v_est uuid; v_res jsonb;
+begin
+  /* Its own draft contract: contractA is active, and an active contract refuses the edits this
+     test needs to make to it. */
+  insert into public.contracts (customer_id, contract_type, title, start_date, end_date,
+    billing_frequency, amount_per_period, billing_day, payment_terms_days, service_id)
+  values ((select v from pg_temp.t where k = 'companyA'), 'recurring', 'Plan from estimate',
+    current_date, (current_date + interval '12 months')::date, 'monthly', 100, 1, 30,
+    (select id from public.services where code = 'JAN'))
+  returning id into v_c;
+
+  -- a contract with no estimate behind it says so rather than failing
+  v_res := public.supply_plan_from_estimate(v_c, 30);
+  assert (v_res ->> 'added')::int = 0 and v_res ->> 'message' like '%not raised from an estimate%',
+    format('wrong answer with no estimate: %s', v_res::text);
+
+  -- give it one with a consumable costed on it
+  insert into public.estimates (customer_id, title, status)
+  select customer_id, 'Plan source', 'draft' from public.contracts where id = v_c
+  returning id into v_est;
+  insert into public.estimate_lines (estimate_id, cost_item_id, category, description, quantity, unit_cost)
+  values (v_est, (select v from pg_temp.t where k = 'det'), 'consumable', 'Detergent', 7, 85),
+         (v_est, (select v from pg_temp.t where k = 'dis'), 'labour', 'Not a consumable', 5, 10);
+  update public.contracts set estimate_id = v_est where id = v_c;
+
+  v_res := public.supply_plan_from_estimate(v_c, 45);
+  assert (v_res ->> 'added')::int = 1,
+    format('expected one consumable copied across, got %s', v_res ->> 'added');
+
+  -- the labour line was not treated as something to restock
+  assert not exists (
+    select 1 from public.contract_supply_plan
+    where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'dis')
+      and note = 'From the estimate'),
+    'a labour line was copied onto the supply plan';
+
+  -- quantity and the interval asked for both came across
+  assert (select quantity_per_cycle from public.contract_supply_plan
+          where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det')) = 7,
+    'the estimated quantity was not carried over';
+  assert (select restock_days from public.contract_supply_plan
+          where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det')) = 45,
+    'the restock interval asked for was not used';
+
+  -- running it again leaves tuned intervals alone
+  update public.contract_supply_plan set restock_days = 90
+  where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det');
+  v_res := public.supply_plan_from_estimate(v_c, 45);
+  assert (v_res ->> 'added')::int = 0 and (v_res ->> 'skipped')::int = 1,
+    format('a second run did not leave the plan alone: %s', v_res::text);
+  assert (select restock_days from public.contract_supply_plan
+          where contract_id = v_c and cost_item_id = (select v from pg_temp.t where k = 'det')) = 90,
+    'a second run overwrote an interval somebody had tuned';
+
+  raise notice 'PASS the consumables costed on the estimate fill the supply plan, and a second run leaves tuned intervals alone';
+end $$;
+select pg_temp.logout();
+
 -- ---------- 34. Clearing the pilot data ----------
 /* This runs last on purpose: it empties most of the database. Everything above has already been
    checked by the time it fires, and the whole file is rolled back afterwards. */
