@@ -63,3 +63,18 @@ export function usePaymentTerms() {
     defaultDays: (q.data ?? []).find((o) => o.is_default)?.numeric_value ?? 7,
   };
 }
+
+/**
+ * The name of a record we only have an id for.
+ *
+ * A page opened as /estimates/new?customer=… knows the id but has nothing to show. The picker on
+ * those pages displays a label it is given, so without this the field renders its placeholder and
+ * looks empty — and the person re-picks the customer they had already chosen by being on their
+ * card. Setting the id without the name is the whole of that bug.
+ */
+export async function labelFor(table: 'customers' | 'leads' | 'contracts', id: string): Promise<string | null> {
+  const column = table === 'customers' ? 'display_name' : table === 'leads' ? 'name' : 'title';
+  const { data, error } = await supabase.from(table).select(column).eq('id', id).maybeSingle();
+  if (error || !data) return null;
+  return (data as Record<string, string | null>)[column] ?? null;
+}

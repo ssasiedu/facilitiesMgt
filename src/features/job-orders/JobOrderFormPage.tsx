@@ -11,7 +11,7 @@ import { jobOrderSchema, type JobOrderForm } from '@/lib/schemas';
 import { formatGHS, isoDate, round2 } from '@/lib/format';
 import { getPosition } from '@/lib/geo';
 import { useAuth } from '@/lib/auth';
-import { useEmployees, useServices, useStaff, toOptions } from '@/lib/lookups';
+import { labelFor, useEmployees, useServices, useStaff, toOptions } from '@/lib/lookups';
 import { searchCustomers } from '@/features/customers/api';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
@@ -89,7 +89,9 @@ export default function JobOrderFormPage() {
     } as unknown as FieldValues);
   }, [query.data, form]);
 
-  // New job started from a customer or contract page; default the officer to the signed-in user.
+  /* New job started from a customer or contract page; default the officer to the signed-in user.
+     The customer's name is fetched too - see the note in EstimateBuilderPage: an id without a
+     label leaves the picker looking empty and the person re-picks what they already chose. */
   useEffect(() => {
     if (id) return;
     const customer = params.get('customer');
@@ -97,6 +99,14 @@ export default function JobOrderFormPage() {
     if (customer) form.setValue('customer_id', customer);
     if (contract) form.setValue('contract_id', contract);
     if (profile?.id) form.setValue('officer_id', profile.id);
+    if (!customer) return;
+
+    let cancelled = false;
+    void (async () => {
+      const name = await labelFor('customers', customer);
+      if (!cancelled) setCustomerLabel(name);
+    })();
+    return () => { cancelled = true; };
   }, [id, params, form, profile?.id]);
 
   // Choosing a service fills its default price.

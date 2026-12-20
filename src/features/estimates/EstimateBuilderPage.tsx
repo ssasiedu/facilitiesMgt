@@ -12,7 +12,7 @@ import { formatGHS, formatNumber, formatPct, humanize } from '@/lib/format';
 import { useAuth } from '@/lib/auth';
 import { hasAny } from '@/lib/permissions';
 import { useSettings } from '@/lib/settings';
-import { useCostItems, useEstimateTemplates, useServices, toOptions } from '@/lib/lookups';
+import { labelFor, useCostItems, useEstimateTemplates, useServices, toOptions } from '@/lib/lookups';
 import { useAction } from '@/lib/rpc';
 import { downloadPdf } from '@/lib/pdf/download';
 import { QuotationPdf } from '@/lib/pdf/QuotationPdf';
@@ -109,15 +109,32 @@ export default function EstimateBuilderPage() {
     } as unknown as FieldValues);
   }, [query.data, form]);
 
-  // New estimate started from a customer or lead page.
+  /* New estimate started from a customer or lead page.
+     The name is fetched as well as the id, because the picker shows the label it is given - set the
+     id alone and the field renders its placeholder, so somebody who got here from a customer's own
+     card is asked to pick that same customer again. */
   useEffect(() => {
     if (id) return;
     const customer = params.get('customer');
     const lead = params.get('lead');
     const service = params.get('service');
+    if (service) form.setValue('service_id', service);
     if (customer) form.setValue('customer_id', customer);
     if (lead) form.setValue('lead_id', lead);
-    if (service) form.setValue('service_id', service);
+    if (!customer && !lead) return;
+
+    let cancelled = false;
+    void (async () => {
+      if (customer) {
+        const name = await labelFor('customers', customer);
+        if (!cancelled) setCustomerLabel(name);
+      }
+      if (lead) {
+        const name = await labelFor('leads', lead);
+        if (!cancelled) setLeadLabel(name);
+      }
+    })();
+    return () => { cancelled = true; };
   }, [id, params, form]);
 
   const result = useMemo(() => computeEstimate({
