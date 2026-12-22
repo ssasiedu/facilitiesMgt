@@ -151,23 +151,29 @@ export default function UsersPage() {
     else toast.success(`Reset link sent to ${p.email}`);
   };
 
-  /* Searching the role label as well as the person means somebody who has just set up a store
-     keeper can type "store" and find them, which is usually the reason for looking. The phone is
-     matched on its digits alone, so a number typed as 024 412 3456 still finds 233244123456. */
+  /* A number is held as 233244100001 and shown as 024 410 0001, so a plain digit comparison fails
+     on the very thing somebody is most likely to type - the number as it appears on the screen in
+     front of them. Both sides are reduced to the national part first: strip anything that is not a
+     digit, then the 233, then a leading zero. After that 024 410 0001, 0244100001, 244100001 and
+     +233 24 410 0001 are all the same number, which is what a person searching assumes. */
   const matches = useMemo(() => {
     const needle = q.trim().toLowerCase();
     if (!needle) return () => true;
-    const digits = needle.replace(/\D/g, '');
+    const localDigits = (v: string) => v.replace(/\D/g, '').replace(/^233/, '').replace(/^0+/, '');
+    const typedDigits = localDigits(needle);
     return (p: Person) => {
       const roleWords = p.user_roles
         .map((r) => (ROLE_LABELS[r.role_code as Role] ?? r.role_code).toLowerCase())
         .join(' ');
       const zoneWords = p.user_zones.map((z) => z.zone?.name ?? '').join(' ').toLowerCase();
+      // three digits before matching numbers, or a search for "7" lights up half the list
+      const phoneHit = typedDigits.length >= 3
+        && localDigits(p.phone ?? '').includes(typedDigits);
       return (p.full_name ?? '').toLowerCase().includes(needle)
         || (p.email ?? '').toLowerCase().includes(needle)
+        || phoneHit
         || roleWords.includes(needle)
-        || zoneWords.includes(needle)
-        || (digits.length >= 3 && (p.phone ?? '').replace(/\D/g, '').includes(digits));
+        || zoneWords.includes(needle);
     };
   }, [q]);
 
