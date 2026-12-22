@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQuery } from '@tanstack/react-query';
-import { Check, Copy, KeyRound, ShieldCheck, UserPlus } from 'lucide-react';
+import { Check, Copy, KeyRound, Search, ShieldCheck, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabaseClient';
 import { callFunction } from '@/lib/functions';
@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { Input } from '@/components/ui/Input';
+import { inputClass } from '@/components/ui/Field';
+import { cn } from '@/lib/cn';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Tabs } from '@/components/ui/Tabs';
@@ -42,6 +44,7 @@ export default function UsersPage() {
   const { profile } = useAuth();
   const { data: zones } = useZones();
   const [tab, setTab] = useState<'people' | 'matrix'>('people');
+  const [q, setQ] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [editing, setEditing] = useState<Person | null>(null);
   const [roleDraft, setRoleDraft] = useState<string[]>([]);
@@ -148,8 +151,29 @@ export default function UsersPage() {
     else toast.success(`Reset link sent to ${p.email}`);
   };
 
-  const active = useMemo(() => data.filter((p) => p.is_active), [data]);
-  const inactive = useMemo(() => data.filter((p) => !p.is_active), [data]);
+  /* Searching the role label as well as the person means somebody who has just set up a store
+     keeper can type "store" and find them, which is usually the reason for looking. The phone is
+     matched on its digits alone, so a number typed as 024 412 3456 still finds 233244123456. */
+  const matches = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return () => true;
+    const digits = needle.replace(/\D/g, '');
+    return (p: Person) => {
+      const roleWords = p.user_roles
+        .map((r) => (ROLE_LABELS[r.role_code as Role] ?? r.role_code).toLowerCase())
+        .join(' ');
+      const zoneWords = p.user_zones.map((z) => z.zone?.name ?? '').join(' ').toLowerCase();
+      return (p.full_name ?? '').toLowerCase().includes(needle)
+        || (p.email ?? '').toLowerCase().includes(needle)
+        || roleWords.includes(needle)
+        || zoneWords.includes(needle)
+        || (digits.length >= 3 && (p.phone ?? '').replace(/\D/g, '').includes(digits));
+    };
+  }, [q]);
+
+  const active = useMemo(() => data.filter((p) => p.is_active && matches(p)), [data, matches]);
+  const inactive = useMemo(() => data.filter((p) => !p.is_active && matches(p)), [data, matches]);
+  const found = active.length + inactive.length;
 
   const Row = ({ p }: { p: Person }) => (
     <tr className={p.is_active ? undefined : 'bg-stone-50 text-stone-500'}>
@@ -219,7 +243,36 @@ export default function UsersPage() {
 
       {tab === 'people' ? (
         <div className="mt-4 space-y-4">
-          <Card bodyClassName="p-0" title={`Active (${active.length})`}><Table people={active} /></Card>
+          <div className="relative max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stone-400" aria-hidden="true" />
+            <input aria-label="Search people" type="search" value={q}
+              placeholder="Name, email, phone, role or zone"
+              className={cn(inputClass, 'h-10 pl-9 pr-9')}
+              onChange={(e) => setQ(e.target.value)} />
+            {q ? (
+              <button type="button" onClick={() => setQ('')} aria-label="Clear the search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-stone-400 hover:text-stone-700">
+                <X className="h-4 w-4" />
+              </button>
+            ) : null}
+          </div>
+
+          {q && found === 0 ? (
+            <Card>
+              <p className="text-sm text-stone-700">Nobody matches &ldquo;{q}&rdquo;.</p>
+              <p className="mt-1 text-sm text-stone-500">
+                A person who has been invited but has not signed up yet is still listed here, so if
+                they are missing the invitation may not have been sent.
+              </p>
+            </Card>
+          ) : null}
+
+          {active.length ? (
+            <Card bodyClassName="p-0"
+              title={q ? `Active · ${active.length} of ${data.filter((p) => p.is_active).length}` : `Active (${active.length})`}>
+              <Table people={active} />
+            </Card>
+          ) : null}
           {inactive.length ? (
             <Card bodyClassName="p-0" title={`Deactivated (${inactive.length})`}><Table people={inactive} /></Card>
           ) : null}
