@@ -36,7 +36,7 @@ type InviteForm = z.infer<typeof inviteSchema>;
 
 /** The shared helper surfaces the function's own error sentence rather than the opaque one. */
 async function callInviteFunction(body: Record<string, unknown>) {
-  return callFunction<{ ok: boolean; password?: string }>('invite-user', { body });
+  return callFunction<{ ok: boolean; password?: string; profile_id?: string; full_name?: string }>('invite-user', { body });
 }
 
 /** Users, their roles and zones (spec 4.14), plus the role matrix from section 3 for reference. */
@@ -46,6 +46,8 @@ export default function UsersPage() {
   const [tab, setTab] = useState<'people' | 'matrix'>('people');
   const [q, setQ] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [newChoice, setNewChoice] = useState<'generate' | 'choose'>('generate');
+  const [newTyped, setNewTyped] = useState('');
   const [editing, setEditing] = useState<Person | null>(null);
   const [roleDraft, setRoleDraft] = useState<string[]>([]);
   const [zoneDraft, setZoneDraft] = useState<string[]>([]);
@@ -72,7 +74,29 @@ export default function UsersPage() {
   const invitedRoles = form.watch('roles');
   const needsZones = invitedRoles.includes('zonal_officer');
 
-  const invite = form.handleSubmit(async (values) => {
+  /* Create the account with a password rather than emailing a link. An invitation is a round trip
+     through somebody's inbox - it can be delayed, filtered, or sent to a mistyped address, and from
+     here none of that is visible: the person just never arrives. This way whoever is setting them
+     up can read the password out and watch them sign in. */
+  const createPerson = form.handleSubmit(async (values) => {
+    try {
+      const r = await callInviteFunction({
+        action: 'create', ...values,
+        password: newChoice === 'choose' ? newTyped : undefined,
+        zone_ids: needsZones ? values.zone_ids : [],
+      });
+      if (!r.password) throw new Error('The account was made but no password came back');
+      setInviteOpen(false);
+      form.reset({ email: '', full_name: '', phone: '', roles: [], zone_ids: [] });
+      setNewChoice('generate');
+      setNewTyped('');
+      setIssued({ person: r.full_name ?? values.full_name ?? values.email, password: r.password });
+      await refetch();
+    } catch (e) { toast.error(friendlyError(e)); }
+  });
+
+  // kept for anyone who would rather the person set their own password from an email
+  const inviteByEmail = form.handleSubmit(async (values) => {
     try {
       await callInviteFunction({ action: 'invite', ...values, zone_ids: needsZones ? values.zone_ids : [] });
       toast.success(`Invitation emailed to ${values.email}`);
@@ -239,7 +263,7 @@ export default function UsersPage() {
   return (
     <div>
       <PageHeader title="Settings" subtitle="Who can sign in, and what each of them may do"
-        actions={<Button icon={<UserPlus className="h-4 w-4" />} onClick={() => setInviteOpen(true)}>Invite someone</Button>} />
+        actions={<Button icon={<UserPlus className="h-4 w-4" />} onClick={() => setInviteOpen(true)}>Add someone</Button>} />
       <SettingsTabs />
 
       <div className="mt-4">
@@ -325,13 +349,19 @@ export default function UsersPage() {
         </Card>
       )}
 
-      <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Invite someone" size="md"
-        footer={<><Button variant="secondary" onClick={() => setInviteOpen(false)}>Cancel</Button>
-          <Button loading={form.formState.isSubmitting} onClick={() => void invite()}>Send invitation</Button></>}>
+      <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Add someone" size="md"
+        footer={<>
+          <Button variant="secondary" onClick={() => setInviteOpen(false)}>Cancel</Button>
+          <Button variant="ghost" loading={form.formState.isSubmitting}
+            onClick={() => void inviteByEmail()}>Email them a link instead</Button>
+          <Button loading={form.formState.isSubmitting}
+            disabled={newChoice === 'choose' && newTyped.trim().length < 8}
+            onClick={() => void createPerson()}>Create the account</Button>
+        </>}>
         <div className="space-y-4">
           <Input label="Full name" required {...form.register('full_name')} error={form.formState.errors.full_name?.message} />
           <Input label="Email" type="email" required {...form.register('email')} error={form.formState.errors.email?.message}
-            hint="They get an email with a link to set their own password" />
+            hint="This is what they sign in with. No email is sent." />
           <Input label="Phone" {...form.register('phone')} error={form.formState.errors.phone?.message} placeholder="024 412 3456" />
           <fieldset>
             <legend className="mb-1 text-sm font-medium text-stone-700">Roles <span className="text-red-600">*</span></legend>
@@ -342,6 +372,32 @@ export default function UsersPage() {
             </div>
             {form.formState.errors.roles ? <p className="text-xs text-red-600">{form.formState.errors.roles.message}</p> : null}
           </fieldset>
+          <fieldset>
+            <legend className="mb-1 text-sm font-medium text-stone-700">Password</legend>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="radio" className="mt-1" checked={newChoice === 'generate'}
+                onChange={() => setNewChoice('generate')} />
+              <span>Generate one<span className="block text-xs text-stone-500">Twelve characters, avoiding letters and digits that are easy to confuse out loud</span></span>
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="radio" className="mt-1" checked={newChoice === 'choose'}
+                onChange={() => setNewChoice('choose')} />
+              <span>Type one myself</span>
+            </label>
+            {newChoice === 'choose' ? (
+              <div className="mt-2">
+                <Input label="Password" type="text" value={newTyped} autoComplete="off"
+                  onChange={(e) => setNewTyped(e.target.value)}
+                  error={newTyped && newTyped.trim().length < 8 ? 'At least 8 characters' : undefined}
+                  hint="Shown as you type, because you are going to read it out anyway" />
+              </div>
+            ) : null}
+            <p className="mt-2 text-xs text-stone-500">
+              The password is shown once, here, for you to pass on. It is never stored, and they are
+              asked to choose their own the first time they sign in.
+            </p>
+          </fieldset>
+
           {needsZones ? (
             <fieldset>
               <legend className="mb-1 text-sm font-medium text-stone-700">Zones</legend>

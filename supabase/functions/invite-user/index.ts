@@ -1,5 +1,7 @@
 // invite-user: Super Admin only. Invites a user by email, then assigns roles and zones.
-// POST { action: "invite", email, full_name, phone?, roles: string[], zone_ids?: string[] }
+// POST { action: "create", email, full_name, phone?, password?, roles: string[], zone_ids?: string[] }
+//        -> { password } for the admin to read out; no email is sent
+// POST { action: "invite", email, full_name, phone?, roles: string[], zone_ids?: string[] }  (email link)
 // POST { action: "update", profile_id, roles, zone_ids }      POST { action: "deactivate" | "reactivate", profile_id }
 // POST { action: "set_password", profile_id, password? } -> { password } for the admin to pass on
 import { adminClient } from "../_shared/admin.ts";
@@ -79,6 +81,55 @@ Deno.serve(async (req) => {
         await admin.from("profiles").update({ full_name: fullName, phone: normalizePhone(body.phone as string) }).eq("id", profile.id);
         await setRolesAndZones(profile.id, body.roles as string[] | undefined, body.zone_ids as string[] | undefined);
         return json({ ok: true, profile_id: profile.id });
+      }
+      /* Create the account outright, with a password, and no email anywhere in it.
+         An invitation is a round trip through somebody's inbox: it can be delayed, filtered, or
+         sent to an address that was mistyped, and none of that is visible from here - the person
+         simply never arrives. Setting the password here means whoever is doing the setting up can
+         read it out and watch the person sign in. The address is still what they log in with, and
+         it is marked confirmed so nothing is waiting on a click. */
+      case "create": {
+        const email = String(body.email ?? "").trim().toLowerCase();
+        if (!/^\S+@\S+\.\S+$/.test(email)) {
+          return errorResponse("A valid email address is needed — it is what they sign in with");
+        }
+        const fullName = String(body.full_name ?? "").trim() || email.split("@")[0];
+
+        const supplied = typeof body.password === "string" ? body.password.trim() : "";
+        if (supplied && supplied.length < 8) return errorResponse("A password must be at least 8 characters");
+        const password = supplied || generatePassword();
+
+        const { data: created, error } = await admin.auth.admin.createUser({
+          email, password, email_confirm: true, user_metadata: { full_name: fullName },
+        });
+        if (error) {
+          const already = /already|exists|registered/i.test(error.message);
+          return errorResponse(already
+            ? `Somebody already signs in with ${email}. Find them in the list and use Password to set a new one.`
+            : error.message);
+        }
+
+        // the on_auth_user_created trigger either claims a waiting profile or makes a new one
+        const { data: profile } = await admin.from("profiles")
+          .select("id").eq("user_id", created.user.id).single();
+        if (!profile) return errorResponse("The account was made but its profile was not", 500);
+
+        await admin.from("profiles").update({
+          full_name: fullName,
+          phone: normalizePhone(body.phone as string),
+          must_change_password: true,   // they pick their own on the way in
+        }).eq("id", profile.id);
+
+        await setRolesAndZones(profile.id, body.roles as string[] | undefined, body.zone_ids as string[] | undefined);
+
+        /* The password is never written down - only that one was set, and by whom. */
+        await admin.from("audit_log").insert({
+          table_name: "auth.users", record_id: profile.id, action: "INSERT",
+          changed_by: caller!.profileId, db_role: "service_role",
+          new_values: { event: "user_created_with_password", created_for: fullName, email },
+        });
+
+        return json({ ok: true, profile_id: profile.id, password, full_name: fullName });
       }
       case "update": {
         if (body.profile_id === caller!.profileId && Array.isArray(body.roles) && !(body.roles as string[]).includes("super_admin")) {
